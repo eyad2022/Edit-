@@ -300,6 +300,34 @@ let sessionListener = null;
 
 auth.onAuthStateChanged(async (user) => {
     if (user) {
+        // v17: Block student accounts from getting stuck inside the teacher platform
+        try {
+            const _stuCheck = await db.collection('students').doc(user.uid).get();
+            if (_stuCheck.exists) {
+                await auth.signOut().catch(() => {});
+                if (typeof showToast === 'function') {
+                    showToast('⚠️ هذا الحساب مسجّل كحساب طالب! يرجى الدخول من منصة الطالب.', 'error');
+                }
+                if (!document.getElementById('mhRoleBlockOverlay')) {
+                    const _ov = document.createElement('div');
+                    _ov.id = 'mhRoleBlockOverlay';
+                    _ov.className = 'mh-bcast-overlay';
+                    _ov.innerHTML = `
+                        <div class="mh-bcast-card" role="dialog" aria-modal="true">
+                            <div class="mh-bcast-head">🎓 هذا حساب طالب</div>
+                            <div class="mh-bcast-body">البريد الإلكتروني ده مسجّل كحساب <b>طالب</b>، ودي <b>منصة المعلم</b>.<br>اضغط تحت عشان تدخل على منصة الطالب الخاصة بيك.</div>
+                            <div style="display:flex; gap:8px;">
+                                <a href="student.html" class="mh-bcast-btn" style="text-decoration:none; text-align:center;">الدخول لمنصة الطالب</a>
+                                <button type="button" class="mh-bcast-btn" style="background:#475569;" onclick="document.getElementById('mhRoleBlockOverlay').remove()">إغلاق</button>
+                            </div>
+                        </div>
+                    `;
+                    document.body.appendChild(_ov);
+                }
+                return;
+            }
+        } catch (_roleErr) { console.warn(_roleErr); }
+
         const docRef = db.collection('users').doc(user.uid);
 
         // 🚀 حذفنا كود التفعيل التجريبي من هنا نهائياً لأنه بيعمل تعارض (Race Condition)
@@ -350,6 +378,9 @@ auth.onAuthStateChanged(async (user) => {
                 }
 
                 if (liveData.history) loadHistoryUI(liveData.history);
+                if (liveData.adminMessage && liveData.adminMessage.id && typeof window.showMhAnnouncement === 'function') {
+                    window.showMhAnnouncement(liveData.adminMessage);
+                }
 
                 if (liveData.deleted) {
                     showToast('🗑️ تم إغلاق وحذف حسابك من قبل الإدارة!', 'error');
@@ -1111,9 +1142,9 @@ window.addEventListener('DOMContentLoaded', async () => {
         adminToolsContainer.innerHTML = `
             <div class="admin-section highlight-section">
                 <h4 class="section-title"><i data-lucide="users"></i> إدارة المستخدمين وصلاحياتهم</h4>
-                <div class="form-group" style="margin-bottom: 20px;">
-                    <label style="font-size: 13px; font-weight: bold; color: #64748b; margin-bottom: 8px; display: block;">البريد الإلكتروني للمستخدم المستهدف</label>
-                    <input type="email" id="adminTargetEmail" class="premium-input" placeholder="أدخل الإيميل هنا...">
+                <div class="form-group" style="margin-bottom: 14px;">
+                    <label style="font-size: 13px; font-weight: bold; color: #64748b; margin-bottom: 6px; display: block;">البريد الإلكتروني للمستخدم المستهدف</label>
+                    <input type="email" id="adminTargetEmail" class="premium-input" placeholder="اضغط على أي حساب من القائمة تحت أو اكتب الإيميل هنا...">
                 </div>
                 <div class="admin-actions-grid">
                     <button onclick="executeAdminAction('cancel_vip')" class="btn-admin-action btn-warning">
@@ -1126,6 +1157,57 @@ window.addEventListener('DOMContentLoaded', async () => {
                         <i data-lucide="trash-2"></i> <span>تفريغ وحذف</span>
                     </button>
                 </div>
+            </div>
+
+            <div class="admin-section mh-adm-card">
+                <div class="mh-adm-head">
+                    <h4 class="section-title" style="margin:0;">👨‍🏫 دليل المعلمين المسجلين فقط <span id="adminUsersCount" class="mh-adm-badge">0</span></h4>
+                    <div class="mh-adm-head-btns">
+                        <button type="button" onclick="loadAdminUsersList()" class="mh-adm-mini-btn mh-adm-blue">🔄 تحديث القائمة</button>
+                        <button type="button" onclick="copyAllAdminEmails()" class="mh-adm-mini-btn mh-adm-slate">📑 نسخ كل الإيميلات</button>
+                    </div>
+                </div>
+                <div class="mh-adm-toolbar">
+                    <input type="text" id="adminUsersSearch" class="premium-input" placeholder="ابحث بالاسم أو الإيميل..." oninput="filterAdminUsersList()" style="flex:1; min-width:160px;">
+                    <label class="mh-adm-selectall"><input type="checkbox" id="adminSelectAllChk" onchange="toggleAllAdminUsers(this.checked)"> تحديد الكل (<span id="adminSelectedCount">0</span>)</label>
+                </div>
+                <div id="adminUsersListBox" class="mh-adm-users-list">
+                    <div class="mh-adm-empty">اضغط «تحديث القائمة» لعرض حسابات المعلمين فقط</div>
+                </div>
+            </div>
+
+            <div class="admin-section mh-adm-card">
+                <h4 class="section-title" style="margin-bottom:10px;">⏳ تمديد الاشتراك بأي عدد أيام</h4>
+                <div class="mh-adm-extend-row">
+                    <div class="form-group" style="margin:0; min-width:130px;">
+                        <label style="font-size:12px; font-weight:700; color:#64748b;">عدد الأيام</label>
+                        <input type="number" id="adminExtendDays" class="premium-input" min="1" max="3650" value="7">
+                    </div>
+                    <div class="mh-adm-extend-btns">
+                        <button type="button" onclick="extendVipDays('single')" class="mh-adm-btn mh-adm-emerald">+ للمستهدف</button>
+                        <button type="button" onclick="extendVipDays('selected')" class="mh-adm-btn mh-adm-indigo">+ للمحددين</button>
+                        <button type="button" onclick="extendVipDays('all')" class="mh-adm-btn mh-adm-amber">+ للجميع</button>
+                    </div>
+                </div>
+                <div class="mh-adm-note">يُضاف تلقائياً فوق الأيام المتبقية (أو من تاريخ اليوم لو منتهي)، ويتجاهل حسابات مدى الحياة والمحظورين والمحذوفين.</div>
+            </div>
+
+            <div class="admin-section mh-adm-card">
+                <h4 class="section-title" style="margin-bottom:10px;">✉️ إرسال رسالة / إيميل للمستخدمين</h4>
+                <div class="mh-adm-msg-grid">
+                    <select id="adminMsgScope" class="premium-input">
+                        <option value="all">إرسال إلى: جميع المعلمين فقط</option>
+                        <option value="selected">إرسال إلى: الحسابات المحددة فقط</option>
+                        <option value="single">إرسال إلى: المستخدم المستهدف فقط</option>
+                    </select>
+                    <input type="text" id="adminMsgSubject" class="premium-input" placeholder="عنوان الرسالة (مثال: تحديث جديد + 7 أيام هدية)">
+                </div>
+                <textarea id="adminMsgBody" class="premium-textarea" rows="4" placeholder="اكتب نص الرسالة أو مميزات التحديث هنا..."></textarea>
+                <div class="mh-adm-send-grid mh-adm-send-2">
+                    <button type="button" onclick="sendAdminInAppMessage()" class="mh-adm-btn mh-adm-blue-grad">📢 إشعار فوري داخل المنصة</button>
+                    <button type="button" onclick="openAdminGmailBcc()" class="mh-adm-btn mh-adm-rose-grad">↗ فتح في Gmail (BCC)</button>
+                </div>
+                <div class="mh-adm-note">الإرسال موجه لحسابات <b>المعلمين فقط</b> (يتم استبعاد حسابات الطلاب تلقائياً).</div>
             </div>
         `;
         // تفعيل أيقونات Lucide
@@ -1269,7 +1351,12 @@ function showToast(message, type = 'success') {
     t.style.zIndex = '9999999';
     t.style.background = type === 'success' ? '#10b981' : type === 'error' ? '#ef4444' : '#3b82f6';
     t.innerHTML = `<span>${type === 'success' ? '✅' : type === 'error' ? '❌' : 'ℹ️'}</span> <span>${message}</span>`;
-    document.getElementById('toastContainer').appendChild(t);
+    let _tc = document.getElementById('toastContainer');
+    if (!_tc) { _tc = document.createElement('div'); _tc.id = 'toastContainer'; document.body.appendChild(_tc); }
+    else if (_tc.parentElement !== document.body) { document.body.appendChild(_tc); }
+    _tc.style.zIndex = '2147483647';
+    t.style.pointerEvents = 'auto';
+    _tc.appendChild(t);
     setTimeout(() => {
         t.style.opacity = '1';
         t.style.transform = 'translateY(0)';
@@ -3249,322 +3336,190 @@ function insertCustomTable() {
    ======================================================== */
 window.runSmartOnboardingTour = function (isForced) {
     const forced = (isForced === true);
+    const TOUR_KEY = 'mh_pro_tour_done_v11';
+    if (!forced && localStorage.getItem(TOUR_KEY) === 'yes') return;
+    localStorage.setItem(TOUR_KEY, 'yes');
 
-    // تغيير اسم المفتاح لضمان ظهور الجولة المحدثة للمستخدمين القدامى
-    if (!forced && localStorage.getItem('mh_pro_tour_done_v3') === 'yes') {
-        return;
+    if (typeof window.forceCloseTour === 'function') {
+        try { window.forceCloseTour(); } catch (e) {}
     }
 
-    localStorage.setItem('mh_pro_tour_done_v3', 'yes');
-
-    if (!document.getElementById('tourDynamicStyles')) {
+    if (!document.getElementById('mhTourStylesV10')) {
         const style = document.createElement('style');
-        style.id = 'tourDynamicStyles';
+        style.id = 'mhTourStylesV10';
         style.innerHTML = `
-            .tour-pulse-ring {
-                position: fixed;
-                border: 3px solid #10b981;
-                border-radius: 12px;
-                pointer-events: none;
-                z-index: 9999995;
-                animation: tourPulse 1.5s infinite;
+            .mh-t-bg { position: fixed; inset: 0; background: rgba(2,6,23,0.62); z-index: 999990; }
+            .mh-t-ring {
+                position: fixed; border: 2.5px solid #38bdf8; border-radius: 12px;
+                box-shadow: 0 0 0 4px rgba(37,99,235,0.35);
+                pointer-events: none; z-index: 999995;
+                transition: top 0.18s ease, left 0.18s ease, width 0.18s ease, height 0.18s ease;
             }
-            @keyframes tourPulse {
-                0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.7); }
-                70% { box-shadow: 0 0 0 15px rgba(16, 185, 129, 0); }
-                100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
+            .mh-t-card {
+                position: fixed; width: min(360px, 92vw);
+                background: #0f172a; color: #f1f5f9;
+                border: 1px solid rgba(56,189,248,0.45); border-radius: 16px;
+                padding: 16px 18px; box-shadow: 0 20px 50px rgba(0,0,0,0.6);
+                z-index: 999999; direction: rtl; font-family: 'Readex Pro','Cairo',sans-serif;
             }
-            .tour-tooltip {
-                position: fixed;
-                background: #ffffff;
-                padding: 20px;
-                border-radius: 16px;
-                box-shadow: 0 25px 50px rgba(0,0,0,0.6);
-                z-index: 9999996;
-                direction: rtl;
-                border-top: 6px solid #10b981;
-                width: 320px;
-                max-width: 90vw;
-            }
-            .tour-overlay-block {
-                position: fixed;
-                background: rgba(15, 23, 42, 0.85);
-                z-index: 9999990;
-            }
+            .mh-t-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
+            .mh-t-sec { font-size: 10px; font-weight: 800; padding: 2px 8px; border-radius: 999px; background: rgba(37,99,235,0.28); color: #93c5fd; }
+            .mh-t-num { font-size: 10.5px; font-weight: 800; padding: 2px 8px; border-radius: 999px; background: rgba(255,255,255,0.08); color: #e2e8f0; }
+            .mh-t-x { width: 28px; height: 28px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.16); background: transparent; color: #fff; cursor: pointer; font-size: 17px; line-height: 1; }
+            .mh-t-card h4 { margin: 0 0 6px; font-size: 15.5px; font-weight: 900; color: #fff; }
+            .mh-t-card p { margin: 0 0 12px; font-size: 12.5px; line-height: 1.65; color: #cbd5e1; }
+            .mh-t-card p b { color: #7dd3fc; }
+            .mh-t-prog { height: 4px; background: rgba(255,255,255,0.12); border-radius: 999px; overflow: hidden; margin-bottom: 12px; }
+            .mh-t-bar { height: 100%; background: linear-gradient(90deg, #2563eb, #38bdf8); transition: width 0.2s ease; }
+            .mh-t-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+            .mh-t-btn { border: none; border-radius: 9px; padding: 7px 13px; font-size: 12px; font-weight: 800; font-family: inherit; cursor: pointer; }
+            .mh-t-skip { background: transparent; color: #94a3b8; padding-inline: 6px; }
+            .mh-t-prev { background: rgba(255,255,255,0.10); color: #f1f5f9; }
+            .mh-t-next { background: #2563eb; color: #fff; }
         `;
         document.head.appendChild(style);
     }
 
-    const oTop = document.createElement('div'); oTop.className = 'tour-overlay-block';
-    const oBottom = document.createElement('div'); oBottom.className = 'tour-overlay-block';
-    const oLeft = document.createElement('div'); oLeft.className = 'tour-overlay-block';
-    const oRight = document.createElement('div'); oRight.className = 'tour-overlay-block';
+    const bg = document.createElement('div'); bg.className = 'mh-t-bg';
+    const ring = document.createElement('div'); ring.className = 'mh-t-ring';
+    const card = document.createElement('div'); card.className = 'mh-t-card';
+    document.body.append(bg, ring, card);
 
-    const pulseRing = document.createElement('div'); pulseRing.className = 'tour-pulse-ring';
-    const tooltip = document.createElement('div'); tooltip.className = 'tour-tooltip';
-
-    tooltip.addEventListener('click', (e) => e.stopPropagation());
-    tooltip.addEventListener('mousedown', (e) => e.stopPropagation());
-
-    const tourElements = [oTop, oBottom, oLeft, oRight, pulseRing, tooltip];
-    tourElements.forEach(el => document.body.appendChild(el));
-
-    function preventScroll(e) { e.preventDefault(); }
-    window.addEventListener('wheel', preventScroll, { passive: false });
-    window.addEventListener('touchmove', preventScroll, { passive: false });
-
-    // 💡 المصفوفة الأضخم والأشمل (تضم كل تفصيلة في الموقع)
-    const steps = [
-        // --- 1. الإعدادات العامة والشريط العلوي ---
-        { selector: '.nav-center h2', title: 'مرحباً في M&H Pro 🚀', text: 'أهلاً بك في منصتك الاحترافية! <b>💡 معلومة هامة جداً: الموقع يعمل بالكامل بدون إنترنت (Offline) بعد فتحه لأول مرة!</b> سنأخذك في جولة تفصيلية شاملة لكل صغيرة وكبيرة. (اضغط متابعة)', action: 'next' },
-        { selector: '.theme-toggle', title: 'الوضع الليلي/النهاري 🌙', text: 'لراحة عينيك! <b>اضغط فعلياً على الأيقونة</b> لتحويل الموقع للوضع الداكن.', action: 'click' },
-        { selector: '.nav-right', title: 'نظام الحسابات السحابي 🔐', text: 'سجل دخولك من هنا لمزامنة أعمالك في السحابة، وإدارة عدد أجهزتك النشطة، والاطلاع على سجل مستنداتك.', action: 'next' },
-        { selector: '.btn-ai', title: 'المساعد الذكي ✨', text: 'شات الذكاء الاصطناعي! يحلل الملفات (PDF/صور)، يولد الأسئلة، ويقوم بتنسيقها وإدراجها بضغطة زر.', action: 'next' },
-        { selector: '.btn-vip', title: 'ترقية الحساب 👑', text: 'لإدخال كود الـ VIP وفتح خصائص تصدير النماذج المتعددة والبابل شيت بلا حدود.', action: 'next' },
-
-        // --- 2. القسم الأول (بنك الأسئلة) ---
-        { selector: '#btnTabQuestions', title: 'القسم الأول: بنك الأسئلة 📝', text: 'هنا يتم هندسة الامتحانات وبناء بنوك الأسئلة. <b>اضغط على التبويب</b> للبدء.', action: 'click' },
-        { selector: '.f-undo-redo-group', title: 'التراجع والإعادة ↩️', text: 'إذا حذفت شيئاً بالخطأ، هذه الأزرار تعيده لك فوراً في جزء من الثانية.', action: 'next' },
-        
-        { selector: '.sys-btn', title: 'أنظمة التنسيق ⚙️', text: '<b>اضغط هنا</b> لاختيار لغة وتنسيق كتابة الامتحان.', action: 'click' },
-        { selector: '#systemMenu button:nth-child(2)', title: 'نظام اللغات (LTR) 🇬🇧', text: 'يقلب المحرر لليسار ويدعم التنسيق الأجنبي.', action: 'next', forceOpen: 'systemMenu' },
-        { selector: '#systemMenu button:nth-child(3)', title: 'النظام العلمي ⚛️', text: 'يفتح شريط أدوات مخصص للمعادلات والرياضيات.', action: 'next', forceOpen: 'systemMenu' },
-        { selector: '#systemMenu button:nth-child(1)', title: 'النظام العربي 🇸🇦', text: 'الآن <b>اضغط هنا</b> للعودة للنظام العربي المطور.', action: 'click', forceOpen: 'systemMenu' },
-
-        { selector: '.tools-btn', title: 'العمليات الذكية 🪄', text: '<b>اضغط هنا</b> لفتح قائمة الأدوات السحرية للبنك.', action: 'click' },
-        { selector: '#smartToolsMenu button:nth-child(1)', title: 'تحليل البنك 📊', text: 'يعرض رسوماً بيانية توضح عدد أنواع الأسئلة في امتحانك الحالي.', action: 'next', forceOpen: 'smartToolsMenu' },
-        { selector: '#smartToolsMenu button:nth-child(2)', title: 'خلط شامل 🔀', text: 'يخلط الأسئلة والخيارات عشوائياً لإنشاء نماذج مختلفة ومنع الغش.', action: 'next', forceOpen: 'smartToolsMenu' },
-        { selector: '#smartToolsMenu button:nth-child(4)', title: 'الأرشيف السحابي ☁️', text: 'يحفظ الامتحان كاملاً كمسودة في حسابك السحابي للعودة إليه لاحقاً.', action: 'next', forceOpen: 'smartToolsMenu' },
-        { selector: '#smartToolsMenu button:nth-child(3)', title: 'التنسيق الذكي ✨', text: '<b>اضغط هنا</b> لترتيب الأسئلة، ترقيمها آلياً، واستخراج نموذج الإجابات.', action: 'click', forceOpen: 'smartToolsMenu' },
-
-        { selector: '.insert-btn', title: 'أدوات الإدراج ➕', text: '<b>اضغط هنا</b> لفتح القوالب والأدوات المتقدمة.', action: 'click' },
-        { selector: '#insertMenu button:nth-child(2)', title: 'قالب صح/خطأ ✅', text: 'يُدرج سؤال صواب وخطأ جاهز للكتابة.', action: 'next', forceOpen: 'insertMenu' },
-        { selector: '#insertMenu button:nth-child(3)', title: 'قالب مقالي 📝', text: 'يُدرج سؤال مقالي مع مساحة للإجابة.', action: 'next', forceOpen: 'insertMenu' },
-        { selector: '#insertMenu button:nth-child(4)', title: 'استخراج نص (OCR) 📄', text: 'ميزة جبارة! ارفع صورة تحتوي على نص وسيحولها النظام لنص قابل للتعديل.', action: 'next', forceOpen: 'insertMenu' },
-        { selector: '#insertMenu button:nth-child(6)', title: 'إدراج صورة 🖼️', text: 'لإرفاق صورة توضيحية داخل السؤال.', action: 'next', forceOpen: 'insertMenu' },
-        { selector: '#insertMenu button:nth-child(1)', title: 'قالب اختياري 🔘', text: 'الآن <b>اضغط هنا</b> لإدراج سؤال MCQ للمتابعة.', action: 'click', forceOpen: 'insertMenu' },
-
-        { selector: '.grid-layout > .form-group:nth-child(1) .editor-toolbar', title: 'شريط أدوات الأسئلة 🛠️', text: 'يحتوي على أدوات التنسيق (تكبير، تلوين، محاذاة).', action: 'next' },
-        { selector: '.btn-voice', title: 'الإملاء الصوتي 🎙️', text: 'تعبت من الكتابة؟ اضغط هنا وتحدث، وسيقوم النظام بالكتابة نيابة عنك بدقة عالية!', action: 'next' },
-        { selector: '#questionsInput', title: 'محرر الأسئلة 📝', text: 'هنا تكتب أسئلتك. تضع الخيارات تحت بعضها، وتضع [✓] بجوار الخيار الصحيح للتعرف عليه آلياً.', action: 'next' },
-        { selector: '#answersInput', title: 'مفتاح الإجابات 🔑', text: 'يتولد تلقائياً هنا بعد ضغط (التنسيق الذكي)، أو يُكتب يدوياً.', action: 'next' },
-
-        // --- 3. الشريط الجانبي الفائق (هندسة الورقة) ---
-        { selector: '.dock-item[onclick*="generalSettingsPanel"]', title: 'التنسيق العام 🎨', text: '<b>اضغط هنا</b> لفتح لوحة التنسيق العام لورقة الامتحان.', action: 'click' },
-        { selector: '#generalSettingsPanel', title: 'لوحة التنسيق', text: 'من هنا تتحكم في نوع الخط، لون النصوص، لون الإطار الخارجي، والعلامة المائية الشفافة لحماية مذكرتك.', action: 'next', forceOpenPanel: 'generalSettingsPanel' },
-        { selector: '#generalSettingsPanel .close-panel-btn', title: 'إغلاق اللوحة ✖️', text: '<b>اضغط X</b> للإغلاق ومتابعة الجولة.', action: 'click', forceOpenPanel: 'generalSettingsPanel' },
-
-        { selector: '.dock-item[onclick*="examSettingsPanel"]', title: 'الترويسة العلوية 🏛️', text: 'لضبط ديباجة الامتحان (اسم الوزارة، المادة، والزمن) أعلى الصفحة.', action: 'next' },
-        { selector: '.dock-item[onclick*="questionSettingsPanel"]', title: 'بنيوية الأسئلة 📝', text: 'للتحكم في عرض الخيارات (أفقية/عمودية/شبكة) وتلوين الإجابة الصحيحة.', action: 'next' },
-        { selector: '.dock-item[onclick*="compactBubblePanel"]', title: 'البابل شيت المضغوط 📄', text: 'لدمج نموذج بابل شيت متطور أعلى ورقة الأسئلة مباشرة توفيراً للورق.', action: 'next' },
-        { selector: '.dock-item[onclick*="multiModelSettingsPanel"]', title: 'النماذج المتعددة 🔀', text: 'لإعداد أشكال ترقيم النماذج (A, B, C) وتحديد مكان طباعة الرمز.', action: 'next' },
-        { selector: '.dock-item[onclick*="bubbleSettingsPanel"]', title: 'تنسيقات البابل شيت ⭕', text: 'لتحديد شكل الدوائر (دائرة/مربع/بيضاوي) وحجمها وعدد الأعمدة للورقة المستقلة.', action: 'next' },
-        { selector: '.dock-item[onclick*="bubbleHeaderSettingsPanel"]', title: 'ترويسة البابل شيت 📋', text: 'لتخصيص بيانات الطالب والباركود وملاحظات التظليل للورقة المستقلة.', action: 'next' },
-        { selector: '.btn-dock-danger', title: 'مسح وتهيئة 🗑️', text: 'لمسح كل شيء والبدء في امتحان جديد كلياً.', action: 'next' },
-
-        // --- 4. التصدير والطباعة ---
-        { selector: '#questionActionButtons', title: 'منصة التصدير 🖨️', text: 'الأزرار السفلية تمكنك من الاستخراج بخيارات متعددة.', action: 'next' },
-        { selector: '.btn-pdf-student', title: 'نسخة الطالب', text: 'تطبع الورقة بدون الإجابات.', action: 'next' },
-        { selector: '.btn-pdf-teacher', title: 'نموذج الإجابة', text: 'تطبع الورقة مبرزة الإجابات الصحيحة.', action: 'next' },
-        { selector: '.btn-pdf-multi', title: 'النماذج المتعددة 🔀', text: 'تولد لك النماذج (A, B, C, D) مخلوطة ومجهزة للتصحيح بالكاميرا.', action: 'next' },
-        { selector: '.btn-json-export', title: 'تصدير / استيراد 💾', text: 'لحفظ الامتحان كملف JSON لتبادله مع زملائك أو الاحتفاظ به كنسخة احتياطية.', action: 'next' },
-
-        // --- 5. القسم الثاني (فصولي وطلابي LMS) ---
-        { selector: '#btnTabClassrooms', title: 'القسم الثاني: فصولي (LMS) 👨‍🏫', text: 'هنا المنظومة السحابية المتكاملة! <b>اضغط هنا</b> لفتح لوحة إدارة الفصول.', action: 'click' },
-        { selector: 'button[onclick="generateFromLessonPrompt()"]', title: 'توليد ذكي من درس 🧠', text: 'اكتب اسم الدرس وسيقوم الذكاء الاصطناعي بتوليد أسئلته فوراً ونقلك للمحرر.', action: 'next' },
-        { selector: 'button[onclick="openPublishOnlineModal()"]', title: 'نشر امتحان أونلاين 🌐', text: 'لرفع الامتحان للطلاب. 💡 الجديد: خيار (الواجب المخفي) ليكون واجباً سرياً بالكود فقط.', action: 'next' },
-        { selector: 'button[onclick="openManageExamsModal()"]', title: 'إدارة الامتحانات ⚙️', text: 'لتمديد أوقات الامتحانات المنشورة، مسحها، وتحديث الكشوفات بلمسة.', action: 'next' },
-        { selector: 'button[onclick="createNewClassroom()"]', title: 'إنشاء فصل جديد ➕', text: 'افتح فصلك، وقم بتوليد أكواد (VIP) للطلاب بصلاحية أيام محددة للبيع.', action: 'next' },
-        { selector: '#classroomsGrid', title: 'شبكة الفصول 🏫', text: 'ادخل لفصولك من هنا لرفع الملازم كروابط درايف/يوتيوب (ستتحول لروابط تحميل مباشرة للطالب)، وإدارة الدرجات والحسابات.', action: 'next' },
-
-        // --- 6. القسم الأخير (محرر النصوص) ---
-        { selector: '#btnTabText', title: 'القسم الثالث: محرر المستندات 📄', text: 'مساحتك الحرة! <b>اضغط هنا</b> لفتح المحرر.', action: 'click' },
-        { selector: '#textTab .editor-toolbar', title: 'أدوات التنسيق الشاملة 🛠️', text: 'محرر يشبه Word لكتابة الملازم والمذكرات الحرة وتنسيقها براحة تامة.', action: 'next' },
-        { selector: 'button[onclick="insertTable()"]', title: 'الجداول 📊', text: 'لإدراج جداول منسقة بلمسة واحدة.', action: 'next' },
-        { selector: 'button[onclick="insertMathEquation()"]', title: 'معادلات LaTeX ∑', text: 'لكتابة أقوى المعادلات الرياضية المعقدة بسهولة فائقة.', action: 'next' },
-        { selector: '#textActionButtons', title: 'طباعة المستند 🖨️', text: 'لطباعة أو تصدير মذكرتك النهائية كملف PDF جاهز للنشر.', action: 'next' }
+    const ALL_STEPS = [
+        { sec: 'البداية', selector: '.mh-topbar', title: 'مرحباً بك في M&H EDITOR PRO', text: 'جولة شاملة وسريعة لكل ميزة في المنصة. <b>الموقع يعمل بدون إنترنت (Offline)</b> بعد فتحه أول مرة!', sidebar: false, tab: 'questions' },
+        { sec: 'البداية', selector: '#mhDesktopSidebarToggle, .mh-mobile-menu-btn', title: 'فتح وقفل القائمة الجانبية', text: 'اقفل القائمة لتكبير مساحة العمل على الكمبيوتر، أو افتحها بسرعة على الموبايل.', sidebar: false },
+        { sec: 'البداية', selector: '.theme-toggle', title: 'الوضع الفاتح والداكن', text: 'بدّل بين الوضع النهاري والليلي لراحة عينيك أثناء الشغل.', sidebar: false },
+        { sec: 'الأدوات الذكية', selector: '.btn-ai', title: 'المساعد الذكي (AI)', text: 'يحلل ملفات PDF والصور ويولّد أسئلة وينسقها ويدرجها مباشرة.', sidebar: false },
+        { sec: 'الحساب', selector: '.btn-vip', title: 'تفعيل VIP', text: 'لإدخال كود التفعيل وفتح التصدير بلا حدود والنماذج المتعددة.', sidebar: false },
+        { sec: 'الحساب', selector: '.mh-sidebar-footer', title: 'حسابك السحابي', text: 'سجّل دخولك وافتح قائمة حسابي بوضوح في منتصف الشاشة لإدارة أجهزتك ومستنداتك السحابية.', sidebar: true, tab: 'questions' },
+        { sec: 'الأقسام', selector: '#btnTabQuestions', title: '1. بنك الأسئلة الشامل', text: 'إنشاء وتنسيق الامتحانات والبابل شيت وتصدير PDF.', sidebar: true, tab: 'questions' },
+        { sec: 'الأقسام', selector: '#btnTabClassrooms', title: '2. فصولي وطلابي', text: 'إدارة الفصول، الدرجات، الأكواد، والامتحانات الأونلاين.', sidebar: true, tab: 'questions' },
+        { sec: 'الأقسام', selector: '#btnTabText', title: '3. محرر المستندات', text: 'كتابة المذكرات والملخصات والجداول ومعادلات LaTeX.', sidebar: true, tab: 'questions' },
+        { sec: 'بنك الأسئلة', selector: '.f-undo-redo-group', title: 'التراجع والإعادة', text: 'ارجع عن أي حذف أو تعديل فوراً بضغطة واحدة.', sidebar: false, tab: 'questions' },
+        { sec: 'بنك الأسئلة', selector: '.sys-btn', title: 'أنظمة التنسيق واللغة', text: 'اختر بين: <b>العربي</b>، <b>اللغات (LTR)</b>، أو <b>العلمي</b> لمعادلات الرياضيات.', sidebar: false, tab: 'questions' },
+        { sec: 'بنك الأسئلة', selector: '.tools-btn', title: 'العمليات الذكية', text: '<b>تحليل البنك</b> بالرسوم البيانية، <b>الخلط العشوائي</b>، <b>التنسيق الذكي</b>، والحفظ السحابي.', sidebar: false, tab: 'questions' },
+        { sec: 'بنك الأسئلة', selector: '.insert-btn', title: 'أدوات الإدراج والقوالب', text: 'قوالب اختياري/صح وخطأ/مقالي، استخراج نص من صورة (OCR)، وإدراج صور.', sidebar: false, tab: 'questions' },
+        { sec: 'بنك الأسئلة', selector: '.grid-layout > .form-group:nth-child(1) .editor-toolbar', title: 'شريط تنسيق الأسئلة', text: 'الخط، الحجم، اللون، المحاذاة، والتنسيق المباشر.', sidebar: false, tab: 'questions' },
+        { sec: 'بنك الأسئلة', selector: '.btn-voice', title: 'الإملاء الصوتي', text: 'اضغط وتحدث وسيتم تحويل صوتك إلى نص مكتوب فوراً.', sidebar: false, tab: 'questions' },
+        { sec: 'بنك الأسئلة', selector: '#questionsInput', title: 'محرر الأسئلة', text: 'اكتب أسئلتك والخيارات، وضع <b>[✓]</b> بجانب الإجابة الصحيحة.', sidebar: false, tab: 'questions' },
+        { sec: 'بنك الأسئلة', selector: '#answersInput', title: 'مفتاح الإجابات', text: 'يتولد تلقائياً بعد التنسيق الذكي أو يُكتب يدوياً.', sidebar: false, tab: 'questions' },
+        { sec: 'التصميم', selector: '.dock-item[onclick*="generalSettingsPanel"]', title: 'التنسيق العام للورقة', text: 'الخط، الألوان، الإطار الخارجي، والعلامة المائية.', sidebar: true, tab: 'questions' },
+        { sec: 'التصميم', selector: '.dock-item[onclick*="examSettingsPanel"]', title: 'هندسة الترويسة', text: 'الإدارة، المادة، الزمن، وبيانات الطالب أعلى الصفحة.', sidebar: true, tab: 'questions' },
+        { sec: 'التصميم', selector: '.dock-item[onclick*="questionSettingsPanel"]', title: 'بنيوية الأسئلة', text: 'تخطيط الأعمدة وتنسيق عرض الخيارات وتلوين الإجابة.', sidebar: true, tab: 'questions' },
+        { sec: 'التصميم', selector: '.dock-item[onclick*="compactBubblePanel"]', title: 'البابل شيت المضغوط', text: 'ادمج بابل شيت أعلى ورقة الأسئلة توفيراً للورق.', sidebar: true, tab: 'questions' },
+        { sec: 'التصميم', selector: '.dock-item[onclick*="multiModelSettingsPanel"]', title: 'إعداد النماذج المتعددة', text: 'ترقيم النماذج (أ/ب/ج أو A/B/C) ومكان طباعة الرمز.', sidebar: true, tab: 'questions' },
+        { sec: 'التصميم', selector: '.dock-item[onclick*="bubbleSettingsPanel"]', title: 'تنسيق البابل شيت المستقل', text: 'شكل الدوائر وحجمها وألوانها وعدد الأعمدة.', sidebar: true, tab: 'questions' },
+        { sec: 'التصميم', selector: '.dock-item[onclick*="bubbleHeaderSettingsPanel"]', title: 'ترويسة البابل شيت', text: 'بيانات الطالب ورقم الجلوس والباركود أعلى الإجابة.', sidebar: true, tab: 'questions' },
+        { sec: 'التصميم', selector: '.btn-dock-danger', title: 'مسودة جديدة', text: 'يمسح الكل بعد رسالة تأكيد للبدء من الصفر.', sidebar: true, tab: 'questions' },
+        { sec: 'التصدير', selector: '#questionActionButtons', title: 'منصة التصدير والطباعة', text: 'نسخة الطالب، نموذج الإجابة، الكل، نماذج متعددة، أو JSON.', sidebar: false, tab: 'questions' },
+        { sec: 'الفصول', selector: 'button[onclick="openPublishOnlineModal()"]', title: 'نشر امتحان أونلاين', text: 'ارفع الامتحان بزمن محدد ورابط/QR مع خيار الواجب المخفي.', sidebar: false, tab: 'classrooms' },
+        { sec: 'الفصول', selector: 'button[onclick="createNewClassroom()"]', title: 'إدارة الفصول والدرجات', text: 'أنشئ فصولك، ارفع الملازم، ولّد أكواد VIP وتابع الدرجات.', sidebar: false, tab: 'classrooms' },
+        { sec: 'المستندات', selector: '#textTab .editor-toolbar', title: 'محرر المستندات الحر', text: 'أدرج جداول منسقة ومعادلات LaTeX وصور بسهولة.', sidebar: false, tab: 'text' },
+        { sec: 'المستندات', selector: '#textActionButtons', title: 'طباعة المستند PDF', text: 'صدّر مذكرتك النهائية كملف PDF جاهز للطباعة.', sidebar: false, tab: 'text' }
     ];
 
-    let currentStepIndex = 0;
-    let currentTarget = null;
-    let clickListener = null;
-    let animationFrameId = null;
+    const steps = ALL_STEPS.filter(st => st.selector.split(',').some(sel => !!document.querySelector(sel.trim())));
+    if (!steps.length) { bg.remove(); ring.remove(); card.remove(); return; }
+
+    let idx = 0;
+    const onKey = e => { if (e.key === 'Escape') window.forceCloseTour(); };
+    document.addEventListener('keydown', onKey);
+    bg.onclick = () => window.forceCloseTour();
 
     window.forceCloseTour = function () {
-        cancelAnimationFrame(animationFrameId);
-        tourElements.forEach(el => el.remove());
-        if (document.getElementById('tourDynamicStyles')) document.getElementById('tourDynamicStyles').remove();
-        window.removeEventListener('wheel', preventScroll);
-        window.removeEventListener('touchmove', preventScroll);
-        if (clickListener) document.body.removeEventListener('click', clickListener, true);
-        localStorage.setItem('mh_pro_tour_done_v3', 'yes'); // تسجيل الإغلاق بالنسخة الجديدة
+        bg.remove(); ring.remove(); card.remove();
+        document.getElementById('mhTourStylesV10')?.remove();
+        window.removeEventListener('resize', place);
+        document.removeEventListener('keydown', onKey);
+        if (window.innerWidth <= 1024 && typeof window.mhToggleSidebar === 'function') window.mhToggleSidebar(false);
+        localStorage.setItem(TOUR_KEY, 'yes');
     };
 
-    function endTour() {
-        window.forceCloseTour();
-        if (typeof showToast === 'function') showToast('انتهت الجولة بنجاح! أنت الآن محترف 🚀', 'success');
+    function getTarget(sel) {
+        for (const p of sel.split(',').map(s => s.trim())) {
+            const el = document.querySelector(p);
+            if (!el) continue;
+            const r = el.getBoundingClientRect();
+            if (r.width > 0 && r.height > 0) return el;
+        }
+        return document.querySelector(sel.split(',')[0].trim());
     }
 
-    function trackTarget() {
-        if (!currentTarget) return;
-
-        const rect = currentTarget.getBoundingClientRect();
-        if (rect.width === 0 || rect.height === 0) {
-            animationFrameId = requestAnimationFrame(trackTarget);
+    function place() {
+        const el = getTarget(steps[idx].selector);
+        if (!el) {
+            ring.style.opacity = '0';
+            card.style.top = Math.max(16, (window.innerHeight - (card.offsetHeight || 200)) / 2) + 'px';
+            card.style.left = Math.max(12, (window.innerWidth - (card.offsetWidth || 340)) / 2) + 'px';
             return;
         }
-
-        const padding = 6;
-
-        oTop.style.top = '0'; oTop.style.left = '0'; oTop.style.width = '100vw'; oTop.style.height = Math.max(0, rect.top - padding) + 'px';
-        oBottom.style.top = (rect.bottom + padding) + 'px'; oBottom.style.left = '0'; oBottom.style.width = '100vw'; oBottom.style.height = Math.max(0, window.innerHeight - (rect.bottom + padding)) + 'px';
-        oLeft.style.top = Math.max(0, rect.top - padding) + 'px'; oLeft.style.left = '0'; oLeft.style.width = Math.max(0, rect.left - padding) + 'px'; oLeft.style.height = (rect.height + padding * 2) + 'px';
-        oRight.style.top = Math.max(0, rect.top - padding) + 'px'; oRight.style.left = (rect.right + padding) + 'px'; oRight.style.width = Math.max(0, window.innerWidth - (rect.right + padding)) + 'px'; oRight.style.height = (rect.height + padding * 2) + 'px';
-
-        pulseRing.style.top = (rect.top - padding) + 'px';
-        pulseRing.style.left = (rect.left - padding) + 'px';
-        pulseRing.style.width = (rect.width + padding * 2) + 'px';
-        pulseRing.style.height = (rect.height + padding * 2) + 'px';
-
-        let tooltipTop = rect.bottom + padding + 15;
-        let tooltipLeft = rect.left + (rect.width / 2) - 160;
-
-        if (rect.right > window.innerWidth - 120) {
-            tooltipLeft = rect.left - 340;
-        }
-
-        if (tooltipTop + 200 > window.innerHeight) {
-            tooltipTop = rect.top - padding - 220;
-            if (tooltipTop < 0) tooltipTop = window.innerHeight / 2 - 100;
-        }
-        if (tooltipLeft < 10) tooltipLeft = 10;
-        if (tooltipLeft + 320 > window.innerWidth) tooltipLeft = window.innerWidth - 330;
-
-        tooltip.style.top = tooltipTop + 'px';
-        tooltip.style.left = tooltipLeft + 'px';
-
-        animationFrameId = requestAnimationFrame(trackTarget);
+        const r = el.getBoundingClientRect();
+        ring.style.opacity = '1';
+        ring.style.top = Math.max(4, r.top - 4) + 'px';
+        ring.style.left = Math.max(4, r.left - 4) + 'px';
+        ring.style.width = Math.max(24, r.width + 8) + 'px';
+        ring.style.height = Math.max(24, r.height + 8) + 'px';
+        const cw = card.offsetWidth || 340, ch = card.offsetHeight || 200;
+        let top = r.bottom + 12;
+        if (top + ch > window.innerHeight - 12) top = r.top - ch - 12;
+        if (top < 12 || top + ch > window.innerHeight - 12) top = Math.max(12, (window.innerHeight - ch) / 2);
+        const left = Math.max(12, Math.min(window.innerWidth - cw - 12, r.left + r.width / 2 - cw / 2));
+        card.style.top = top + 'px'; card.style.left = left + 'px';
     }
 
-    function processStep() {
-        if (currentStepIndex >= steps.length) {
-            endTour();
-            return;
+    function render() {
+        const st = steps[idx], last = idx === steps.length - 1;
+        const pct = Math.round(((idx + 1) / steps.length) * 100);
+        if (st.tab && typeof switchTab === 'function') {
+            const btnId = st.tab === 'questions' ? 'btnTabQuestions' : (st.tab === 'classrooms' ? 'btnTabClassrooms' : 'btnTabText');
+            const btn = document.getElementById(btnId);
+            if (btn && !btn.classList.contains('active')) switchTab(st.tab, btn);
         }
-
-        const step = steps[currentStepIndex];
-
-        if (step.forceOpen) {
-            let menuEl = document.getElementById(step.forceOpen);
-            if (menuEl) menuEl.style.display = 'flex';
+        if (window.innerWidth > 1024) {
+            if (st.sidebar && typeof window.mhToggleDesktopSidebar === 'function') window.mhToggleDesktopSidebar(false);
+        } else if (typeof window.mhToggleSidebar === 'function') {
+            window.mhToggleSidebar(!!st.sidebar);
         }
-        if (step.forceOpenPanel) {
-            let panelEl = document.getElementById(step.forceOpenPanel);
-            if (panelEl) panelEl.style.display = 'block';
-        }
-        if (step.forceOpenModal) {
-            let modalEl = document.getElementById(step.forceOpenModal);
-            if (modalEl) modalEl.style.display = 'flex';
-        }
-
-        let retryCount = 0;
-
-        function findTarget() {
-            currentTarget = document.querySelector(step.selector);
-
-            if (currentTarget && window.getComputedStyle(currentTarget).display === 'none') {
-                currentTarget = null;
-            }
-
-            if ((!currentTarget || currentTarget.offsetParent === null) && retryCount < 15) {
-                retryCount++;
-                setTimeout(findTarget, 100);
-                return;
-            }
-
-            if (!currentTarget) {
-                currentStepIndex++;
-                processStep();
-                return;
-            }
-
-            currentTarget.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            cancelAnimationFrame(animationFrameId);
-            trackTarget();
-
-            let actionHtml = '';
-            if (step.action === 'click') {
-                actionHtml = `<div style="background:#fef3c7; color:#b45309; padding:8px; border-radius:8px; text-align:center; font-size:13px; font-weight:bold; margin-top:15px; border:1px dashed #f59e0b; animation: pulseBrightGold 1.5s infinite;">👉 انقر فعلياً على العنصر المضيء للمتابعة</div>`;
-            } else {
-                actionHtml = `
-                <div style="display:flex; justify-content:flex-end; margin-top:15px;">
-                    <button id="tourNextBtn" style="background:#10b981; color:#fff; border:none; padding:8px 20px; border-radius:8px; cursor:pointer; font-weight:900; font-family:inherit;">متابعة ⬅️</button>
-                </div>`;
-            }
-
-            tooltip.innerHTML = `
-                <button onclick="window.forceCloseTour()" style="position:absolute; top:10px; left:10px; background:transparent; border:none; color:#94a3b8; font-size:18px; cursor:pointer;" title="إغلاق الجولة">✖</button>
-                <h3 style="margin:0 0 10px 0; color:#10b981; font-size:18px; font-weight:900;">${step.title}</h3>
-                <p style="margin:0; color:#334155; font-size:14px; line-height:1.6; font-weight:bold;">${step.text}</p>
-                ${actionHtml}
-            `;
-
-            if (clickListener) document.body.removeEventListener('click', clickListener, true);
-
-            if (step.action === 'click') {
-                clickListener = function (e) {
-                    if (currentTarget.contains(e.target) || currentTarget === e.target) {
-                        document.body.removeEventListener('click', clickListener, true);
-                        currentStepIndex++;
-                        setTimeout(processStep, 600);
-                    }
-                };
-                document.body.addEventListener('click', clickListener, true);
-            } else {
-                document.getElementById('tourNextBtn').onclick = (e) => {
-                    e.stopPropagation(); 
-                    currentStepIndex++;
-                    processStep();
-                };
-            }
-        }
-        findTarget();
+        card.innerHTML = `
+            <div class="mh-t-top">
+                <div style="display:flex;gap:6px;align-items:center;">
+                    <span class="mh-t-sec">${st.sec}</span>
+                    <span class="mh-t-num">${idx + 1} / ${steps.length}</span>
+                </div>
+                <button type="button" class="mh-t-x" id="mhTX">×</button>
+            </div>
+            <h4>${st.title}</h4>
+            <p>${st.text}</p>
+            <div class="mh-t-prog"><div class="mh-t-bar" style="width:${pct}%"></div></div>
+            <div class="mh-t-foot">
+                <button type="button" class="mh-t-btn mh-t-skip" id="mhTSkip">تخطي</button>
+                <div style="display:flex;gap:6px;">
+                    ${idx > 0 ? '<button type="button" class="mh-t-btn mh-t-prev" id="mhTPrev">السابق</button>' : ''}
+                    <button type="button" class="mh-t-btn mh-t-next" id="mhTNext">${last ? 'إنهاء' : 'التالي ←'}</button>
+                </div>
+            </div>`;
+        card.querySelector('#mhTX').onclick = window.forceCloseTour;
+        card.querySelector('#mhTSkip').onclick = window.forceCloseTour;
+        const pb = card.querySelector('#mhTPrev'); if (pb) pb.onclick = () => { idx = Math.max(0, idx - 1); render(); };
+        card.querySelector('#mhTNext').onclick = () => {
+            if (last) {
+                if (typeof switchTab === 'function') switchTab('questions', document.getElementById('btnTabQuestions'));
+                window.forceCloseTour();
+            } else { idx++; render(); }
+        };
+        setTimeout(() => {
+            getTarget(st.selector)?.scrollIntoView({ behavior: 'auto', block: 'center' });
+            requestAnimationFrame(place);
+        }, 160);
     }
 
-    setTimeout(processStep, 500);
+    window.addEventListener('resize', place);
+    render();
 };
 
-function initTourSetup() {
-    setTimeout(() => {
-        if (typeof window.runSmartOnboardingTour === 'function') {
-            window.runSmartOnboardingTour(false);
-        }
-    }, 1500);
-}
-
-if (document.readyState === 'complete') {
-    initTourSetup();
-} else {
-    window.addEventListener('load', initTourSetup);
-}
-
-window.runSmartOnboardingTour = runSmartOnboardingTour;
-
-function initTourSetup() {
-    setTimeout(() => {
-        if (typeof window.runSmartOnboardingTour === 'function') {
-            window.runSmartOnboardingTour(false);
-        }
-    }, 1500);
-}
-
-if (document.readyState === 'complete') {
-    initTourSetup();
-} else {
-    window.addEventListener('load', initTourSetup);
-}
-
 // 💡 المراقبة الذكية لضمان عمل الجولة مرة واحدة فقط للمستخدم الجديد
+// attached above
+
 function initTourSetup() {
     setTimeout(() => {
         if (typeof window.runSmartOnboardingTour === 'function') {
@@ -3578,15 +3533,6 @@ if (document.readyState === 'complete') {
 } else {
     window.addEventListener('load', initTourSetup);
 }
-// جعل الدالة متاحة عالمياً إذا أردت استدعاءها من زر في واجهة المستخدم مستقبلاً
-window.runSmartOnboardingTour = runSmartOnboardingTour;
-
-// مراقب التحميل لتشغيل الجولة للمستخدمين الجدد
-window.addEventListener('load', () => {
-    runSmartOnboardingTour(false);
-});
-
-window.addEventListener('load', runSmartOnboardingTour);
 
 // 1. الدالة الأساسية لتوليد وعرض النماذج المضغوطة
 function generateCompactEmptyBubbleSheet() {
@@ -4305,7 +4251,7 @@ async function captureAndGradeEnterprise() {
                 </div>
                 <div style="text-align: center;">
                     <span style="color: #94a3b8; font-size: 11px;">النموذج (رؤية حاسوبية)</span><br>
-                    <strong style="color: #c084fc; font-size: 14px;"><i class='bx bx-barcode-reader'></i> ${result.detectedModel}Strong>
+                    <strong style="color: #c084fc; font-size: 14px;"><i class='bx bx-barcode-reader'></i> ${result.detectedModel}</strong>
                 </div>
                 <div style="text-align: left; background: ${gradeColor}20; padding: 5px 15px; border-radius: 20px; border: 1px solid ${gradeColor}50;">
                     <span style="color: ${gradeColor}; font-weight: 900; font-size: 14px;">التقييم: ${gradeText}</span>
@@ -5078,8 +5024,8 @@ async function syncOnlineScores(classId, classrooms, targetClass) {
         let refreshBtn = document.getElementById('btnRefreshScores');
         if (refreshBtn) refreshBtn.innerHTML = "<i class='bx bx-loader-alt bx-spin'></i> جاري السحب...";
 
-        // 🚀 السحر هنا: نطلب من السيرفر "امتحانات هذا الفصل فقط" + "الامتحانات العامة" + "الواجبات المخفية"!
-        // هذا يمنع تحميل مئات الامتحانات غير المرتبطة بالفصل الحالي.
+        // 🔒 عزل ذكي للفصل: نجلب امتحانات هذا الفصل + العام + الواجب المخفي،
+        // مع عرض درجات طلاب هذا الفصل فقط ومنع تسرب طلاب الفصول الأخرى أو الـ QR
         const examsSnap = await db.collection('online_exams')
             .where('teacherId', '==', user.uid)
             .where('classId', 'in', [classId, 'all', 'hidden_homework'])
@@ -5092,6 +5038,8 @@ async function syncOnlineScores(classId, classrooms, targetClass) {
 
         const fetchPromises = examsSnap.docs.map(async (examDoc) => {
             let examData = examDoc.data();
+            // تجاهل امتحانات الـ QR داخل كشف الفصل (لها شاشة نتائج مستقلة)
+            if (examData.accessMode === 'qr') return;
             const examTitle = examData.title || "امتحان بدون عنوان";
             
             // جلب نتائج هذا الامتحان المخصص فقط
@@ -5099,6 +5047,8 @@ async function syncOnlineScores(classId, classrooms, targetClass) {
 
             resultsSnap.forEach(resDoc => {
                 let resData = resDoc.data();
+                // تجاهل تسليمات الـ QR الفردية داخل جدول الفصل حتى لا تظهر كطالب مجهول
+                if (resData.accessMode === 'qr') return;
                 let rawIdentifier = resData.studentIdentifier || resData.studentName || "غير معروف";
                 
                 let identifier = "غير معروف";
@@ -5138,7 +5088,8 @@ async function syncOnlineScores(classId, classrooms, targetClass) {
                         student.examRecords[examDoc.id] = newRecord;
                         updated = true;
                     }
-                } else {
+                } else if (examData.classId === classId) {
+                    // لا نعرض "طالب مجهول" إلا لو كان الامتحان خاصاً بهذا الفصل نفسه
                     unlinkedResults.push({ code: rawIdentifier, record: newRecord });
                 }
             });
@@ -5336,6 +5287,33 @@ async function deleteClassroom(classId) {
    🌐 نظام الامتحانات الإلكترونية (CBT - Publisher Engine)
    ======================================================== */
 
+// بناء رابط صفحة الامتحان المباشر (exam.html)
+function buildDirectExamUrl(examCode) {
+    const base = window.location.href.split('?')[0].split('#')[0];
+    const dir = base.substring(0, base.lastIndexOf('/') + 1);
+    return `${dir}exam.html?code=${encodeURIComponent(examCode)}`;
+}
+
+// تحديث تلميح طريقة الدخول عند تغيير الاختيار
+function togglePublishModeUI() {
+    const modeEl = document.getElementById('onlineExamAccessMode');
+    const hintEl = document.getElementById('accessModeHint');
+    if (!modeEl || !hintEl) return;
+
+    const mode = modeEl.value;
+    const qrCfgBox = document.getElementById('qrCodesConfigBox');
+    if (mode === 'code') {
+        hintEl.innerText = 'سيظهر الامتحان تلقائياً للطلاب المسجلين في الفصل المختار داخل منصة الطالب.';
+        if (qrCfgBox) qrCfgBox.style.display = 'none';
+    } else if (mode === 'qr') {
+        hintEl.innerText = 'سيتم توليد QR Code خاص + أكواد طلاب لمرة واحدة فقط يدخل منها الطالب مباشرة للامتحان (لن يظهر في لوحة المنصة).';
+        if (qrCfgBox) qrCfgBox.style.display = 'block';
+    } else {
+        hintEl.innerText = 'سيظهر الامتحان في منصة الطالب وفي نفس الوقت سيتولد QR Code وأكواد دخول فردية للدخول المباشر.';
+        if (qrCfgBox) qrCfgBox.style.display = 'block';
+    }
+}
+
 // فتح نافذة النشر وتجهيز البيانات
 async function openPublishOnlineModal() {
     const user = auth.currentUser;
@@ -5347,6 +5325,19 @@ async function openPublishOnlineModal() {
 
     document.getElementById('publishOnlineModal').style.display = 'flex';
     document.getElementById('publishSuccessBox').style.display = 'none';
+
+    const startInput = document.getElementById('onlineExamStartTime');
+    if (startInput) startInput.value = '';
+    const modeSelect = document.getElementById('onlineExamAccessMode');
+    if (modeSelect) modeSelect.value = 'code';
+    togglePublishModeUI();
+
+    const qrContainer = document.getElementById('generatedExamQR');
+    if (qrContainer) qrContainer.innerHTML = '';
+    const codesBox = document.getElementById('publishGeneratedCodesBox');
+    if (codesBox) codesBox.style.display = 'none';
+    const codesCountInput = document.getElementById('qrStudentCodesCount');
+    if (codesCountInput && !codesCountInput.value) codesCountInput.value = '30';
 
     const btnConfirm = document.getElementById('btnConfirmPublish');
     btnConfirm.style.display = 'flex';
@@ -5386,10 +5377,28 @@ async function publishExamToCloud() {
     const title = document.getElementById('onlineExamTitle').value.trim() || 'امتحان بدون عنوان';
     const classId = document.getElementById('onlineExamClassSelect').value;
     const showResults = document.getElementById('onlineExamShowResults').value === 'yes';
+    const accessModeEl = document.getElementById('onlineExamAccessMode');
+    const accessMode = accessModeEl ? accessModeEl.value : 'code';
+
+    const startTimeRaw = document.getElementById('onlineExamStartTime') ? document.getElementById('onlineExamStartTime').value : '';
+    const startTimestamp = startTimeRaw ? new Date(startTimeRaw).getTime() : null;
 
     const endTimeRaw = document.getElementById('onlineExamEndTime').value;
     if (!endTimeRaw) return showToast('يرجى تحديد موعد إغلاق الامتحان ⏰', 'error');
     const endTimestamp = new Date(endTimeRaw).getTime();
+
+    if (startTimestamp && startTimestamp >= endTimestamp) {
+        return showToast('⚠️ موعد بداية الامتحان يجب أن يكون قبل موعد النهاية!', 'error');
+    }
+
+    let qrCodesCount = 0;
+    if (accessMode === 'qr' || accessMode === 'both') {
+        const countEl = document.getElementById('qrStudentCodesCount');
+        qrCodesCount = parseInt(countEl ? countEl.value : '30', 10);
+        if (!Number.isFinite(qrCodesCount) || qrCodesCount < 1 || qrCodesCount > 500) {
+            return showToast('⚠️ يرجى تحديد عدد أكواد الطلاب للـ QR بين 1 و 500', 'error');
+        }
+    }
 
     const examCode = Math.random().toString(36).substring(2, 7).toUpperCase();
 
@@ -5410,8 +5419,7 @@ async function publishExamToCloud() {
         btnConfirm.disabled = true;
 
         let allowedStudentsList = [];
-        // 💡 التعديل هنا: لو كان "واجب مخفي" نتركه متاحاً لمن يملك الكود عبر تبويب الواجبات
-        if (classId !== 'all' && classId !== 'hidden_homework') {
+        if (accessMode !== 'qr' && classId !== 'all' && classId !== 'hidden_homework') {
             const docSnap = await db.collection('users').doc(user.uid).get();
             if (docSnap.exists) {
                 let classrooms = docSnap.data().classrooms || [];
@@ -5434,7 +5442,9 @@ async function publishExamToCloud() {
             title: title,
             questions: cleanQuestions,
             showResults: showResults,
+            startTime: startTimestamp,
             endTime: endTimestamp,
+            accessMode: accessMode,
             active: true,
             allowedStudents: allowedStudentsList,
             createdAt: firebase.firestore.FieldValue.serverTimestamp()
@@ -5443,7 +5453,65 @@ async function publishExamToCloud() {
         btnConfirm.style.display = 'none';
         document.getElementById('publishSuccessBox').style.display = 'block';
         document.getElementById('generatedExamCode').innerText = examCode;
-        showToast('✅ تم رفع الامتحان وتأمين الدخول بنجاح!', 'success');
+
+        const summaryEl = document.getElementById('publishScheduleSummary');
+        if (summaryEl) {
+            const startStr = startTimestamp
+                ? new Date(startTimestamp).toLocaleString('ar-EG', { dateStyle: 'short', timeStyle: 'short' })
+                : 'فوري (مفتوح الآن)';
+            const endStr = new Date(endTimestamp).toLocaleString('ar-EG', { dateStyle: 'short', timeStyle: 'short' });
+            summaryEl.innerText = `🚀 البداية: ${startStr}  |  ⏰ النهاية: ${endStr}`;
+        }
+
+        const codeSection = document.getElementById('publishCodeSection');
+        const qrSection = document.getElementById('publishQrSection');
+        const qrContainer = document.getElementById('generatedExamQR');
+        const urlEl = document.getElementById('generatedExamUrl');
+
+        if (codeSection) {
+            codeSection.style.display = (accessMode === 'qr') ? 'none' : 'block';
+        }
+
+        if (qrSection && (accessMode === 'qr' || accessMode === 'both')) {
+            const directUrl = buildDirectExamUrl(examCode);
+            qrSection.style.display = 'block';
+            if (urlEl) urlEl.innerText = directUrl;
+            if (qrContainer) {
+                qrContainer.innerHTML = '';
+                if (typeof QRCode !== 'undefined') {
+                    new QRCode(qrContainer, {
+                        text: directUrl,
+                        width: 200,
+                        height: 200,
+                        colorDark: "#0f172a",
+                        colorLight: "#ffffff",
+                        correctLevel: QRCode.CorrectLevel.H
+                    });
+                } else {
+                    qrContainer.innerHTML = `<img src="https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(directUrl)}" alt="QR Code" style="width:200px;height:200px;border-radius:8px;">`;
+                }
+            }
+        } else if (qrSection) {
+            qrSection.style.display = 'none';
+        }
+
+        if ((accessMode === 'qr' || accessMode === 'both') && qrCodesCount > 0) {
+            const newCodes = await generateUniqueStudentCodesBatch(examCode, qrCodesCount);
+            window._lastGeneratedQRCodes = newCodes;
+            window._lastGeneratedQRExamCode = examCode;
+            const codesBox = document.getElementById('publishGeneratedCodesBox');
+            const countBadge = document.getElementById('publishCodesCountBadge');
+            const grid = document.getElementById('publishGeneratedCodesGrid');
+            if (countBadge) countBadge.innerText = newCodes.length;
+            if (grid) {
+                grid.innerHTML = newCodes.map(c =>
+                    `<div style="background:#f5f3ff; border:1px solid #ddd6fe; color:#5b21b6; font-family:monospace; font-weight:900; font-size:13px; padding:6px 4px; border-radius:8px; text-align:center; user-select:all;">${c}</div>`
+                ).join('');
+            }
+            if (codesBox) codesBox.style.display = 'block';
+        }
+
+        showToast('✅ تم رفع الامتحان وتجهيزه بنجاح!', 'success');
     } catch (e) {
         showToast('❌ حدث خطأ: ' + e.message, 'error');
         const btnConfirm = document.getElementById('btnConfirmPublish');
@@ -5459,10 +5527,578 @@ function copyExamCode() {
         showToast('تم نسخ الكود بنجاح 📋', 'success');
     });
 }
-/* ========================================================
-   🌐 مركز إدارة الامتحانات السحابية (النظام الفوري السريع)
-   ======================================================== */
 
+// دالة نسخ رابط الامتحان المباشر
+function copyExamLink() {
+    const url = document.getElementById('generatedExamUrl').innerText;
+    if (!url) return;
+    navigator.clipboard.writeText(url).then(() => {
+        showToast('تم نسخ رابط الامتحان المباشر 🔗', 'success');
+    });
+}
+
+// دالة تحميل الـ QR Code كصورة PNG
+function drawRoundedRectPath(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+}
+
+function exportStyledQRCard(qrContainer, examCode, examTitle) {
+    if (!qrContainer) return;
+    const srcCanvas = qrContainer.querySelector('canvas');
+    const srcImg = qrContainer.querySelector('img');
+    const code = String(examCode || 'EXAM').trim();
+    const title = String(examTitle || 'امتحان إلكتروني مباشر').trim();
+
+    const triggerCardDownload = (qrSource) => {
+        const W = 1000, H = 1280;
+        const out = document.createElement('canvas');
+        out.width = W;
+        out.height = H;
+        const ctx = out.getContext('2d');
+
+        // خلفية بيضاء صافية (مناسبة للطباعة والموبايل والوضع الليلي)
+        ctx.fillStyle = '#f1f5f9';
+        ctx.fillRect(0, 0, W, H);
+
+        // البطاقة الرئيسية البيضاء بحواف دائرية
+        drawRoundedRectPath(ctx, 48, 48, W - 96, H - 96, 44);
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = '#e2e8f0';
+        ctx.stroke();
+
+        // شريط علوي أنيق متدرج
+        ctx.save();
+        drawRoundedRectPath(ctx, 48, 48, W - 96, 210, 44);
+        ctx.clip();
+        const grad = ctx.createLinearGradient(48, 48, W - 48, 258);
+        grad.addColorStop(0, '#4f46e5');
+        grad.addColorStop(1, '#7c3aed');
+        ctx.fillStyle = grad;
+        ctx.fillRect(48, 48, W - 96, 210);
+        ctx.restore();
+
+        // عنوان الامتحان والوصف
+        ctx.direction = 'rtl';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 46px Cairo, Arial, sans-serif';
+        const shortTitle = title.length > 28 ? title.slice(0, 28) + '...' : title;
+        ctx.fillText(shortTitle, W / 2, 138);
+
+        ctx.fillStyle = '#e0e7ff';
+        ctx.font = 'bold 26px Cairo, Arial, sans-serif';
+        ctx.fillText('امسح الكود بكاميرا الموبايل لبدء الامتحان', W / 2, 198);
+
+        // إطار أبيض واسع (Quiet Zone) حوالين الـ QR لضمان مسح فوري
+        const frameSize = 680;
+        const frameX = (W - frameSize) / 2;
+        const frameY = 305;
+        drawRoundedRectPath(ctx, frameX, frameY, frameSize, frameSize, 32);
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+        ctx.lineWidth = 6;
+        ctx.strokeStyle = '#cbd5e1';
+        ctx.stroke();
+
+        // رسم الـ QR بدقة عالية بدون تغبيش
+        const qrSize = 560;
+        const qrX = (W - qrSize) / 2;
+        const qrY = frameY + (frameSize - qrSize) / 2;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(qrX - 24, qrY - 24, qrSize + 48, qrSize + 48);
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(qrSource, qrX, qrY, qrSize, qrSize);
+        ctx.imageSmoothingEnabled = true;
+
+        // شارة كود الامتحان بالأسفل
+        const pillW = 540, pillH = 88;
+        const pillX = (W - pillW) / 2, pillY = 1030;
+        drawRoundedRectPath(ctx, pillX, pillY, pillW, pillH, 24);
+        ctx.fillStyle = '#f5f3ff';
+        ctx.fill();
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = '#c4b5fd';
+        ctx.stroke();
+
+        ctx.fillStyle = '#5b21b6';
+        ctx.font = 'bold 34px Cairo, Arial, sans-serif';
+        ctx.fillText(`كود الامتحان: ${code}`, W / 2, pillY + 56);
+
+        // تذييل خفيف
+        ctx.fillStyle = '#64748b';
+        ctx.font = 'bold 23px Cairo, Arial, sans-serif';
+        ctx.fillText('كل طالب يدخل بكوده الفريد • M&H Editor Pro', W / 2, 1175);
+
+        const link = document.createElement('a');
+        link.download = `QR_${code}.png`;
+        link.href = out.toDataURL('image/png', 1.0);
+        link.click();
+        showToast('تم تحميل بطاقة الـ QR Code بجودة عالية للطباعة والمشاركة 💾', 'success');
+    };
+
+    if (srcCanvas) {
+        triggerCardDownload(srcCanvas);
+    } else if (srcImg && srcImg.src) {
+        const loader = new Image();
+        loader.crossOrigin = 'anonymous';
+        loader.onload = () => triggerCardDownload(loader);
+        loader.onerror = () => {
+            const link = document.createElement('a');
+            link.download = `QR_${code}.png`;
+            link.href = srcImg.src;
+            link.target = '_blank';
+            link.click();
+            showToast('تم فتح صورة الـ QR Code للتحميل 💾', 'success');
+        };
+        loader.src = srcImg.src;
+    }
+}
+
+function downloadExamQR() {
+    const qrContainer = document.getElementById('generatedExamQR');
+    const code = (document.getElementById('generatedExamCode')?.innerText || 'EXAM').trim();
+    const title = (document.getElementById('onlineExamTitle')?.value || 'امتحان إلكتروني مباشر').trim();
+    exportStyledQRCard(qrContainer, code, title);
+}
+// عرض الـ QR Code لامتحان منشور مسبقاً من داخل "إدارة الامتحانات"
+function openExamQRPopup(examCode, examTitle) {
+    const existing = document.getElementById('quickQrPopup');
+    if (existing) existing.remove();
+
+    const directUrl = buildDirectExamUrl(examCode);
+    const popupHtml = `
+    <div id="quickQrPopup" class="custom-modal" style="display:flex; z-index: 10000000; position: fixed; inset: 0; background: rgba(15,23,42,0.85); justify-content: center; align-items: center; backdrop-filter: blur(6px);">
+        <div class="modal-content" style="max-width: 420px; width: 92%; text-align: center; background: #fff; padding: 28px; border-radius: 20px; border-top: 6px solid #8b5cf6;">
+            <h3 style="margin: 0 0 6px 0; color: #1e293b;">${examTitle}</h3>
+            <p style="margin: 0 0 18px 0; color: #64748b; font-size: 13px;">كود الامتحان: <strong style="color:#8b5cf6; font-family:monospace;">${examCode}</strong></p>
+            <div id="quickQrCanvasWrap" style="display: inline-flex; padding: 14px; background: #fff; border: 2px solid #8b5cf6; border-radius: 16px; margin-bottom: 14px;"></div>
+            <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 10px; direction: ltr; font-size: 11px; color: #475569; overflow-wrap: anywhere; font-family: monospace; margin-bottom: 16px;">${directUrl}</div>
+            <div style="display: flex; gap: 8px; justify-content: center; flex-wrap: wrap;">
+                <button type="button" onclick="downloadQuickQR('${examCode}')" style="background: #0f172a; color: #fff; border: none; padding: 10px 16px; border-radius: 10px; font-weight: bold; cursor: pointer; font-family: inherit;">💾 تحميل PNG</button>
+                <button type="button" onclick="navigator.clipboard.writeText('${directUrl}').then(() => showToast('تم نسخ الرابط 🔗', 'success'))" style="background: #3b82f6; color: #fff; border: none; padding: 10px 16px; border-radius: 10px; font-weight: bold; cursor: pointer; font-family: inherit;">🔗 نسخ الرابط</button>
+                <button type="button" onclick="document.getElementById('quickQrPopup').remove()" style="background: #fee2e2; color: #ef4444; border: none; padding: 10px 16px; border-radius: 10px; font-weight: bold; cursor: pointer; font-family: inherit;">إغلاق</button>
+            </div>
+        </div>
+    </div>`;
+    document.body.insertAdjacentHTML('beforeend', popupHtml);
+    const wrap = document.getElementById('quickQrCanvasWrap');
+    if (typeof QRCode !== 'undefined') {
+        new QRCode(wrap, {
+            text: directUrl,
+            width: 210,
+            height: 210,
+            colorDark: "#0f172a",
+            colorLight: "#ffffff",
+            correctLevel: QRCode.CorrectLevel.H
+        });
+    } else {
+        wrap.innerHTML = `<img src="https://api.qrserver.com/v1/create-qr-code/?size=210x210&data=${encodeURIComponent(directUrl)}" alt="QR Code" style="width:210px;height:210px;">`;
+    }
+}
+
+// ================= نظام أكواد الطلاب الفريدة للامتحانات المباشرة (QR) =================
+window._lastGeneratedQRCodes = [];
+window._lastGeneratedQRExamCode = '';
+
+function generateRandomQRStudentCode(len = 6) {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    let out = '';
+    for (let i = 0; i < len; i++) {
+        out += chars.charAt(Math.floor(Math.random() * chars.length));
+    }
+    return out;
+}
+
+async function generateUniqueStudentCodesBatch(examCode, count) {
+    const user = auth.currentUser;
+    if (!user) throw new Error('يجب تسجيل الدخول أولاً');
+    const colRef = db.collection('online_exams').doc(examCode).collection('qr_codes');
+
+    // جلب الأكواد الموجودة مسبقاً لتفادي أي تكرار
+    const existingSet = new Set();
+    try {
+        const snap = await colRef.get();
+        snap.forEach(doc => existingSet.add(doc.id));
+    } catch (e) {}
+
+    const created = [];
+    let guard = 0;
+    while (created.length < count && guard < count * 20) {
+        guard++;
+        const code = generateRandomQRStudentCode(6);
+        if (existingSet.has(code)) continue;
+        existingSet.add(code);
+        created.push(code);
+    }
+
+    // الكتابة على دفعات بحد أقصى 400 لكل Batch
+    const CHUNK = 400;
+    for (let i = 0; i < created.length; i += CHUNK) {
+        const slice = created.slice(i, i + CHUNK);
+        const batch = db.batch();
+        slice.forEach(code => {
+            batch.set(colRef.doc(code), {
+                code: code,
+                examCode: examCode,
+                teacherId: user.uid,
+                used: false,
+                usedBy: null,
+                score: null,
+                total: null,
+                createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+                usedAt: null
+            });
+        });
+        await batch.commit();
+    }
+    return created;
+}
+
+function copyLastGeneratedQRCodes() {
+    const list = window._lastGeneratedQRCodes || [];
+    if (!list.length) return showToast('لا توجد أكواد لنسخها', 'error');
+    navigator.clipboard.writeText(list.join('\n')).then(() => {
+        showToast(`تم نسخ ${list.length} كود طالب بنجاح 📋`, 'success');
+    });
+}
+
+function downloadLastGeneratedQRCodes() {
+    const list = window._lastGeneratedQRCodes || [];
+    const examCode = window._lastGeneratedQRExamCode || 'EXAM';
+    if (!list.length) return showToast('لا توجد أكواد لتحميلها', 'error');
+    const content = `أكواد الطلاب للامتحان (${examCode})\nالعدد: ${list.length}\n========================\n` + list.map((c, i) => `${i + 1}. ${c}`).join('\n');
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `StudentCodes_${examCode}.txt`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    showToast('تم تحميل ملف أكواد الطلاب بنجاح 💾', 'success');
+}
+
+async function openExamStudentCodesPopup(examCode, examTitle) {
+    const existing = document.getElementById('studentCodesPopup');
+    if (existing) existing.remove();
+
+    const safeTitle = String(examTitle || examCode).replace(/"/g, '&quot;');
+    const popupHtml = `
+    <div id="studentCodesPopup" class="custom-modal" style="display:flex; z-index: 10000001; position: fixed; inset: 0; background: rgba(15,23,42,0.85); justify-content: center; align-items: center; backdrop-filter: blur(6px); padding: 14px;">
+        <div class="modal-content" style="max-width: 720px; width: 100%; max-height: 90vh; overflow-y: auto; text-align: right; background: #fff; padding: 24px; border-radius: 20px; border-top: 6px solid #7c3aed;">
+            <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; margin-bottom:14px;">
+                <div>
+                    <h3 style="margin:0 0 4px 0; color:#1e293b; font-size:19px;">🔑 أكواد الطلاب الفريدة (QR)</h3>
+                    <div style="font-size:13px; color:#64748b; font-weight:bold;">${safeTitle} • كود الامتحان: <span style="color:#7c3aed; font-family:monospace;">${examCode}</span></div>
+                </div>
+                <button type="button" onclick="document.getElementById('studentCodesPopup').remove()" style="background:#fee2e2; color:#ef4444; border:none; width:36px; height:36px; border-radius:10px; font-weight:900; cursor:pointer; font-size:18px;">×</button>
+            </div>
+
+            <div style="display:grid; grid-template-columns: repeat(3, 1fr); gap:10px; margin-bottom:14px; text-align:center;">
+                <div style="background:#f5f3ff; border:1px solid #ddd6fe; padding:10px; border-radius:12px;">
+                    <div id="scTotalCount" style="font-size:22px; font-weight:900; color:#6d28d9;">0</div>
+                    <div style="font-size:12px; color:#64748b; font-weight:bold;">إجمالي الأكواد</div>
+                </div>
+                <div style="background:#ecfdf5; border:1px solid #a7f3d0; padding:10px; border-radius:12px;">
+                    <div id="scAvailableCount" style="font-size:22px; font-weight:900; color:#059669;">0</div>
+                    <div style="font-size:12px; color:#64748b; font-weight:bold;">متاح للاستخدام</div>
+                </div>
+                <div style="background:#fff1f2; border:1px solid #fecdd3; padding:10px; border-radius:12px;">
+                    <div id="scUsedCount" style="font-size:22px; font-weight:900; color:#e11d48;">0</div>
+                    <div style="font-size:12px; color:#64748b; font-weight:bold;">تم استخدامه</div>
+                </div>
+            </div>
+
+            <div style="background:#f8fafc; border:1.5px dashed #c4b5fd; padding:12px; border-radius:12px; display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:14px;">
+                <label style="font-size:13px; font-weight:900; color:#4c1d95;">عدد الأكواد الجديدة:</label>
+                <input type="number" id="scAddCountInput" min="1" max="500" value="10" style="width:90px; padding:8px 10px; border-radius:8px; border:1px solid #cbd5e1; font-weight:900; text-align:center; font-family:inherit;">
+                <button type="button" id="scAddBtn" onclick="addMoreExamStudentCodes('${examCode}')" style="background:linear-gradient(135deg,#7c3aed,#a855f7); color:#fff; border:none; padding:9px 16px; border-radius:10px; font-weight:900; cursor:pointer; font-family:inherit;">+ توليد أكواد</button>
+                <div style="margin-right:auto; display:flex; gap:6px; flex-wrap:wrap;">
+                    <button type="button" onclick="copyPopupQRCodes('${examCode}', true)" style="background:#10b981; color:#fff; border:none; padding:8px 12px; border-radius:8px; font-weight:bold; font-size:12px; cursor:pointer; font-family:inherit;">📋 نسخ المتاح</button>
+                    <button type="button" onclick="copyPopupQRCodes('${examCode}', false)" style="background:#3b82f6; color:#fff; border:none; padding:8px 12px; border-radius:8px; font-weight:bold; font-size:12px; cursor:pointer; font-family:inherit;">📋 نسخ الكل</button>
+                    <button type="button" onclick="downloadPopupQRCodes('${examCode}')" style="background:#0f172a; color:#fff; border:none; padding:8px 12px; border-radius:8px; font-weight:bold; font-size:12px; cursor:pointer; font-family:inherit;">💾 TXT</button>
+                </div>
+            </div>
+
+            <div id="scCodesTableWrap" style="max-height: 360px; overflow-y: auto; border: 1px solid #e2e8f0; border-radius: 12px;">
+                <div style="padding:24px; text-align:center; color:#64748b; font-weight:bold;">جاري تحميل الأكواد... ⏳</div>
+            </div>
+        </div>
+    </div>`;
+    document.body.insertAdjacentHTML('beforeend', popupHtml);
+    await refreshExamStudentCodesPopup(examCode);
+}
+
+async function refreshExamStudentCodesPopup(examCode) {
+    const wrap = document.getElementById('scCodesTableWrap');
+    if (!wrap) return;
+    try {
+        const snap = await db.collection('online_exams').doc(examCode).collection('qr_codes').get();
+        const rows = [];
+        snap.forEach(doc => rows.push({ id: doc.id, ...doc.data() }));
+        rows.sort((a, b) => Number(Boolean(a.used)) - Number(Boolean(b.used)) || a.id.localeCompare(b.id));
+
+        window._activePopupQRCodes = rows;
+        const total = rows.length;
+        const used = rows.filter(r => r.used).length;
+        const avail = total - used;
+        const elT = document.getElementById('scTotalCount');
+        const elA = document.getElementById('scAvailableCount');
+        const elU = document.getElementById('scUsedCount');
+        if (elT) elT.innerText = total;
+        if (elA) elA.innerText = avail;
+        if (elU) elU.innerText = used;
+
+        if (rows.length === 0) {
+            wrap.innerHTML = `<div style="padding:26px; text-align:center; color:#64748b; font-weight:bold;">لا توجد أكواد بعد لهذا الامتحان. اكتب عدد الطلاب بالأعلى واضغط "+ توليد أكواد".</div>`;
+            return;
+        }
+
+        wrap.innerHTML = `<table style="width:100%; border-collapse:collapse; font-size:13px;">
+            <thead style="position:sticky; top:0; background:#f1f5f9; z-index:1;">
+                <tr>
+                    <th style="padding:10px; text-align:right; color:#334155;">#</th>
+                    <th style="padding:10px; text-align:center; color:#334155;">كود الطالب</th>
+                    <th style="padding:10px; text-align:center; color:#334155;">الحالة</th>
+                    <th style="padding:10px; text-align:right; color:#334155;">استخدمه</th>
+                    <th style="padding:10px; text-align:center; color:#334155;">إجراء</th>
+                </tr>
+            </thead>
+            <tbody>
+                ${rows.map((r, i) => `
+                    <tr style="border-top:1px solid #e2e8f0; background:${r.used ? '#fff1f2' : '#fff'};">
+                        <td style="padding:8px 10px; color:#64748b; font-weight:bold;">${i + 1}</td>
+                        <td style="padding:8px 10px; text-align:center; font-family:monospace; font-weight:900; font-size:14px; color:#4c1d95; direction:ltr; user-select:all;">${r.code || r.id}</td>
+                        <td style="padding:8px 10px; text-align:center;">
+                            ${r.used
+                                ? '<span style="background:#ffe4e6; color:#e11d48; padding:3px 8px; border-radius:6px; font-weight:900; font-size:11px;">🔒 مستخدم</span>'
+                                : '<span style="background:#d1fae5; color:#059669; padding:3px 8px; border-radius:6px; font-weight:900; font-size:11px;">✅ متاح</span>'}
+                        </td>
+                        <td style="padding:8px 10px; color:#334155; font-weight:bold;">
+                            ${r.used ? `${r.usedBy || 'طالب'}${r.total ? ` (${r.score}/${r.total})` : ''}` : '—'}
+                        </td>
+                        <td style="padding:8px 10px; text-align:center;">
+                            ${r.used
+                                ? '<span style="color:#94a3b8; font-size:11px;">مقفول</span>'
+                                : `<button type="button" onclick="deleteSingleQRStudentCode('${examCode}', '${r.id}')" style="background:#fee2e2; color:#ef4444; border:none; padding:4px 8px; border-radius:6px; font-size:11px; font-weight:bold; cursor:pointer;">حذف</button>`}
+                        </td>
+                    </tr>`).join('')}
+            </tbody>
+        </table>`;
+    } catch (e) {
+        wrap.innerHTML = `<div style="padding:20px; text-align:center; color:#ef4444; font-weight:bold;">خطأ في جلب الأكواد: ${e.message}</div>`;
+    }
+}
+
+async function addMoreExamStudentCodes(examCode) {
+    const input = document.getElementById('scAddCountInput');
+    const btn = document.getElementById('scAddBtn');
+    const count = parseInt(input ? input.value : '0', 10);
+    if (!Number.isFinite(count) || count < 1 || count > 500) {
+        return showToast('يرجى إدخال عدد صحيح بين 1 و 500', 'error');
+    }
+    try {
+        if (btn) { btn.disabled = true; btn.innerText = 'جاري التوليد... ⏳'; }
+        await generateUniqueStudentCodesBatch(examCode, count);
+        showToast(`✅ تم توليد ${count} كود طالب جديد بنجاح!`, 'success');
+        await refreshExamStudentCodesPopup(examCode);
+    } catch (e) {
+        showToast('❌ خطأ: ' + e.message, 'error');
+    } finally {
+        if (btn) { btn.disabled = false; btn.innerText = '+ توليد أكواد'; }
+    }
+}
+
+async function deleteSingleQRStudentCode(examCode, codeId) {
+    try {
+        await db.collection('online_exams').doc(examCode).collection('qr_codes').doc(codeId).delete();
+        showToast('تم حذف الكود', 'success');
+        await refreshExamStudentCodesPopup(examCode);
+    } catch (e) {
+        showToast('❌ تعذّر حذف الكود: ' + e.message, 'error');
+    }
+}
+
+function copyPopupQRCodes(examCode, onlyAvailable) {
+    const rows = window._activePopupQRCodes || [];
+    const target = onlyAvailable ? rows.filter(r => !r.used) : rows;
+    if (!target.length) return showToast('لا توجد أكواد لنسخها', 'error');
+    navigator.clipboard.writeText(target.map(r => r.code || r.id).join('\n')).then(() => {
+        showToast(`تم نسخ ${target.length} كود ${onlyAvailable ? 'متاح' : ''} 📋`, 'success');
+    });
+}
+
+function downloadPopupQRCodes(examCode) {
+    const rows = window._activePopupQRCodes || [];
+    if (!rows.length) return showToast('لا توجد أكواد لتحميلها', 'error');
+    const lines = rows.map((r, i) => `${i + 1}. ${r.code || r.id} — ${r.used ? `مستخدم (${r.usedBy || 'طالب'})` : 'متاح'}`);
+    const content = `أكواد الطلاب للامتحان (${examCode})\nالإجمالي: ${rows.length}\n========================\n` + lines.join('\n');
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `StudentCodes_${examCode}.txt`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    showToast('تم تحميل ملف الأكواد بنجاح 💾', 'success');
+}
+
+// ================= شاشة نتائج امتحانات الـ QR المستقلة =================
+async function openExamResultsPopup(examCode, examTitle) {
+    const existing = document.getElementById('qrResultsPopup');
+    if (existing) existing.remove();
+
+    const safeTitle = String(examTitle || examCode).replace(/"/g, '&quot;');
+    const popupHtml = `
+    <div id="qrResultsPopup" class="custom-modal" style="display:flex; z-index: 10000002; position: fixed; inset: 0; background: rgba(15,23,42,0.85); justify-content: center; align-items: center; backdrop-filter: blur(6px); padding: 14px;">
+        <div class="modal-content" style="max-width: 780px; width: 100%; max-height: 90vh; overflow-y: auto; text-align: right; background: #fff; padding: 24px; border-radius: 20px; border-top: 6px solid #10b981;">
+            <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; margin-bottom:14px;">
+                <div>
+                    <h3 style="margin:0 0 4px 0; color:#1e293b; font-size:19px;">📊 نتائج امتحان QR المستقلة</h3>
+                    <div style="font-size:13px; color:#64748b; font-weight:bold;">${safeTitle} • كود الامتحان: <span style="color:#059669; font-family:monospace;">${examCode}</span></div>
+                </div>
+                <button type="button" onclick="document.getElementById('qrResultsPopup').remove()" style="background:#fee2e2; color:#ef4444; border:none; width:36px; height:36px; border-radius:10px; font-weight:900; cursor:pointer; font-size:18px;">×</button>
+            </div>
+
+            <div style="display:grid; grid-template-columns: repeat(3, 1fr); gap:10px; margin-bottom:14px; text-align:center;">
+                <div style="background:#ecfdf5; border:1px solid #a7f3d0; padding:10px; border-radius:12px;">
+                    <div id="qrResTotalStudents" style="font-size:22px; font-weight:900; color:#059669;">0</div>
+                    <div style="font-size:12px; color:#64748b; font-weight:bold;">عدد الطلاب</div>
+                </div>
+                <div style="background:#eff6ff; border:1px solid #bfdbfe; padding:10px; border-radius:12px;">
+                    <div id="qrResAvgPct" style="font-size:22px; font-weight:900; color:#2563eb;">0%</div>
+                    <div style="font-size:12px; color:#64748b; font-weight:bold;">متوسط الدرجات</div>
+                </div>
+                <div style="background:#fef3c7; border:1px solid #fde68a; padding:10px; border-radius:12px;">
+                    <div id="qrResTopScore" style="font-size:22px; font-weight:900; color:#d97706;">—</div>
+                    <div style="font-size:12px; color:#64748b; font-weight:bold;">أعلى درجة</div>
+                </div>
+            </div>
+
+            <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
+                <button type="button" onclick="downloadQRResultsCSV('${examCode}')" style="background:#059669; color:#fff; border:none; padding:9px 14px; border-radius:10px; font-weight:900; font-size:12px; cursor:pointer; font-family:inherit;">💾 تحميل Excel (CSV)</button>
+                <button type="button" onclick="copyQRResultsText('${examCode}')" style="background:#3b82f6; color:#fff; border:none; padding:9px 14px; border-radius:10px; font-weight:900; font-size:12px; cursor:pointer; font-family:inherit;">📋 نسخ النتائج</button>
+            </div>
+
+            <div id="qrResultsTableWrap" style="max-height: 400px; overflow-y: auto; border: 1px solid #e2e8f0; border-radius: 12px;">
+                <div style="padding:24px; text-align:center; color:#64748b; font-weight:bold;">جاري تحميل النتائج... ⏳</div>
+            </div>
+        </div>
+    </div>`;
+    document.body.insertAdjacentHTML('beforeend', popupHtml);
+
+    const wrap = document.getElementById('qrResultsTableWrap');
+    try {
+        const snap = await db.collection('online_exams').doc(examCode).collection('results').get();
+        const rows = [];
+        snap.forEach(doc => {
+            const d = doc.data() || {};
+            const score = Number(d.score || 0);
+            const total = Number(d.total || 0);
+            const pct = total > 0 ? Math.round((score / total) * 100) : 0;
+            let timeMs = 0;
+            if (d.submittedAt && typeof d.submittedAt.toMillis === 'function') timeMs = d.submittedAt.toMillis();
+            rows.push({
+                id: doc.id,
+                name: d.studentName || 'طالب',
+                code: d.studentIdentifier || doc.id,
+                score,
+                total,
+                pct,
+                mode: d.accessMode || 'code',
+                timeMs
+            });
+        });
+        rows.sort((a, b) => b.pct - a.pct || b.timeMs - a.timeMs);
+        window._activeQRResultsRows = rows;
+
+        const elCount = document.getElementById('qrResTotalStudents');
+        const elAvg = document.getElementById('qrResAvgPct');
+        const elTop = document.getElementById('qrResTopScore');
+        if (elCount) elCount.innerText = rows.length;
+        if (rows.length > 0) {
+            const avg = Math.round(rows.reduce((s, r) => s + r.pct, 0) / rows.length);
+            if (elAvg) elAvg.innerText = `${avg}%`;
+            if (elTop) elTop.innerText = `${rows[0].score} / ${rows[0].total}`;
+        }
+
+        if (rows.length === 0) {
+            wrap.innerHTML = `<div style="padding:26px; text-align:center; color:#64748b; font-weight:bold;">لا توجد نتائج مسلّمة لهذا الامتحان بعد.</div>`;
+            return;
+        }
+
+        wrap.innerHTML = `<table style="width:100%; border-collapse:collapse; font-size:13px;">
+            <thead style="position:sticky; top:0; background:#f1f5f9; z-index:1;">
+                <tr>
+                    <th style="padding:10px; text-align:right; color:#334155;">#</th>
+                    <th style="padding:10px; text-align:right; color:#334155;">اسم الطالب</th>
+                    <th style="padding:10px; text-align:center; color:#334155;">كود الطالب</th>
+                    <th style="padding:10px; text-align:center; color:#334155;">الدرجة</th>
+                    <th style="padding:10px; text-align:center; color:#334155;">النسبة</th>
+                    <th style="padding:10px; text-align:center; color:#334155;">وقت التسليم</th>
+                </tr>
+            </thead>
+            <tbody>
+                ${rows.map((r, i) => `
+                    <tr style="border-top:1px solid #e2e8f0; background:${i % 2 === 0 ? '#fff' : '#f8fafc'};">
+                        <td style="padding:9px 10px; font-weight:bold; color:#64748b;">${i + 1}</td>
+                        <td style="padding:9px 10px; font-weight:900; color:#1e293b;">${r.name}</td>
+                        <td style="padding:9px 10px; text-align:center; font-family:monospace; font-weight:800; color:#6d28d9; direction:ltr;">${r.code}</td>
+                        <td style="padding:9px 10px; text-align:center; font-weight:900; color:#059669; direction:ltr;">${r.score} / ${r.total}</td>
+                        <td style="padding:9px 10px; text-align:center;">
+                            <span style="background:${r.pct >= 85 ? '#d1fae5' : r.pct >= 50 ? '#dbeafe' : '#fee2e2'}; color:${r.pct >= 85 ? '#047857' : r.pct >= 50 ? '#1d4ed8' : '#b91c1c'}; padding:3px 8px; border-radius:6px; font-weight:900; font-size:12px;">${r.pct}%</span>
+                        </td>
+                        <td style="padding:9px 10px; text-align:center; font-size:11.5px; color:#64748b;">
+                            ${r.timeMs ? new Date(r.timeMs).toLocaleString('ar-EG', { dateStyle: 'short', timeStyle: 'short' }) : '—'}
+                        </td>
+                    </tr>`).join('')}
+            </tbody>
+        </table>`;
+    } catch (e) {
+        wrap.innerHTML = `<div style="padding:20px; text-align:center; color:#ef4444; font-weight:bold;">خطأ في جلب النتائج: ${e.message}</div>`;
+    }
+}
+
+function copyQRResultsText(examCode) {
+    const rows = window._activeQRResultsRows || [];
+    if (!rows.length) return showToast('لا توجد نتائج لنسخها', 'error');
+    const txt = rows.map((r, i) => `${i + 1}. ${r.name} | كود: ${r.code} | الدرجة: ${r.score}/${r.total} (${r.pct}%)`).join('\n');
+    navigator.clipboard.writeText(txt).then(() => showToast('تم نسخ النتائج بنجاح 📋', 'success'));
+}
+
+function downloadQRResultsCSV(examCode) {
+    const rows = window._activeQRResultsRows || [];
+    if (!rows.length) return showToast('لا توجد نتائج لتحميلها', 'error');
+    const header = 'الترتيب,اسم الطالب,كود الطالب,الدرجة,الدرجة الكلية,النسبة المئوية,وقت التسليم';
+    const body = rows.map((r, i) => {
+        const dt = r.timeMs ? new Date(r.timeMs).toLocaleString('ar-EG') : '';
+        return `${i + 1},"${String(r.name).replace(/"/g, '""')}","${r.code}",${r.score},${r.total},${r.pct}%,"${dt}"`;
+    });
+    const csv = '\uFEFF' + [header, ...body].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `Results_${examCode}.csv`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    showToast('تم تحميل ملف Excel (CSV) بنجاح 💾', 'success');
+}
+
+function downloadQuickQR(examCode) {
+    const wrap = document.getElementById('quickQrCanvasWrap');
+    const titleEl = document.querySelector('#quickQrPopup h3');
+    const title = titleEl ? titleEl.innerText.trim() : 'امتحان إلكتروني مباشر';
+    exportStyledQRCard(wrap, examCode, title);
+}
 // 1. متغير عالمي لحفظ الامتحانات في الذاكرة لتسريع الفتح 10 أضعاف
 window.teacherExamsCache = null;
 
@@ -5541,23 +6177,47 @@ function renderExamsListUI(exams, safeTime = Date.now()) {
     let html = '';
     exams.forEach(data => {
         // 🚀 الاعتماد على وقت السيرفر بدلاً من وقت التليفون
+        let isScheduled = data.startTime && safeTime < data.startTime;
         let isExpired = data.endTime && safeTime > data.endTime;
-        let statusBadge = isExpired
-            ? '<span style="background: #fee2e2; color: #ef4444; padding: 4px 10px; border-radius: 6px; font-size: 11px; font-weight: bold;"><i class="bx bx-x-circle"></i> مغلق (منتهي)</span>'
-            : '<span style="background: #d1fae5; color: #10b981; padding: 4px 10px; border-radius: 6px; font-size: 11px; font-weight: bold;"><i class="bx bx-check-circle"></i> مفتوح (نشط)</span>';
 
+        let statusBadge = '';
+        if (isScheduled) {
+            statusBadge = '<span style="background: #ede9fe; color: #6d28d9; padding: 4px 10px; border-radius: 6px; font-size: 11px; font-weight: bold;"><i class="bx bx-calendar"></i> مجدول (لم يبدأ بعد)</span>';
+        } else if (isExpired) {
+            statusBadge = '<span style="background: #fee2e2; color: #ef4444; padding: 4px 10px; border-radius: 6px; font-size: 11px; font-weight: bold;"><i class="bx bx-x-circle"></i> مغلق (منتهي)</span>';
+        } else {
+            statusBadge = '<span style="background: #d1fae5; color: #10b981; padding: 4px 10px; border-radius: 6px; font-size: 11px; font-weight: bold;"><i class="bx bx-check-circle"></i> مفتوح (نشط)</span>';
+        }
+
+        let mode = data.accessMode || 'code';
+        let modeBadge = mode === 'qr'
+            ? '<span style="background: #0f172a; color: #fff; padding: 3px 8px; border-radius: 6px; font-size: 11px; font-weight: bold;"><i class="bx bx-qr"></i> QR مباشر</span>'
+            : mode === 'both'
+                ? '<span style="background: #dbeafe; color: #1d4ed8; padding: 3px 8px; border-radius: 6px; font-size: 11px; font-weight: bold;"><i class="bx bx-qr-scan"></i> منصة + QR</span>'
+                : '<span style="background: #f1f5f9; color: #475569; padding: 3px 8px; border-radius: 6px; font-size: 11px; font-weight: bold;"><i class="bx bx-key"></i> كود منصة</span>';
+
+        let startDateTime = data.startTime ? new Date(data.startTime).toLocaleString('ar-EG', { dateStyle: 'short', timeStyle: 'short' }) : 'فوري';
         let endDateTime = data.endTime ? new Date(data.endTime).toLocaleString('ar-EG', { dateStyle: 'short', timeStyle: 'short' }) : 'غير محدد';
+        let safeTitleAttr = String(data.title || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\r?\n/g, ' ');
+
+        let qrBtnHtml = (mode === 'qr' || mode === 'both')
+            ? `<button onclick="openExamQRPopup('${data.id}', '${safeTitleAttr}')" title="عرض وتحميل QR Code" style="background: #0f172a; color: #fff; border: none; padding: 10px 15px; border-radius: 8px; cursor: pointer; font-weight: bold; font-size: 13px; transition: 0.2s;"><i class='bx bx-qr'></i> عرض QR</button>
+               <button onclick="openExamStudentCodesPopup('${data.id}', '${safeTitleAttr}')" title="توليد وإدارة أكواد الطلاب الفريدة" style="background: #f5f3ff; color: #6d28d9; border: 1px solid #ddd6fe; padding: 10px 15px; border-radius: 8px; cursor: pointer; font-weight: bold; font-size: 13px; transition: 0.2s;"><i class='bx bx-key'></i> أكواد الطلاب</button>
+               <button onclick="openExamResultsPopup('${data.id}', '${safeTitleAttr}')" title="عرض نتائج امتحانات QR وتحميلها Excel" style="background: #ecfdf5; color: #059669; border: 1px solid #a7f3d0; padding: 10px 15px; border-radius: 8px; cursor: pointer; font-weight: bold; font-size: 13px; transition: 0.2s;"><i class='bx bx-bar-chart-alt-2'></i> النتائج</button>`
+            : '';
 
         html += `
         <div style="border: 1px solid #e2e8f0; background: #f8fafc; padding: 15px 20px; border-radius: 12px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 15px; box-shadow: 0 4px 6px rgba(0,0,0,0.02);">
             <div style="flex: 1; min-width: 250px;">
-                <h3 style="margin: 0 0 8px 0; color: #1e293b; font-size: 17px;">${data.title} ${statusBadge}</h3>
-                <div style="font-size: 13px; color: #64748b; font-weight: bold;">
+                <h3 style="margin: 0 0 8px 0; color: #1e293b; font-size: 17px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">${data.title} ${statusBadge} ${modeBadge}</h3>
+                <div style="font-size: 13px; color: #64748b; font-weight: bold; line-height: 1.8;">
                     كود الدخول: <span style="background: #e2e8f0; padding: 2px 6px; border-radius: 4px; color: #334155; font-family: monospace;">${data.id}</span> 
-                    | موعد الإغلاق: <span style="color: #ef4444;">${endDateTime}</span>
+                    | يبدأ: <span style="color: #6d28d9;">${startDateTime}</span>
+                    | ينتهي: <span style="color: #ef4444;">${endDateTime}</span>
                 </div>
             </div>
-            <div style="display: flex; gap: 10px;">
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                ${qrBtnHtml}
                 <button onclick="extendExamTime('${data.id}', '${data.classId}')" title="تمديد الوقت وتحديث قائمة الطلاب الجدد" style="background: #e0e7ff; color: #4f46e5; border: 1px solid #c7d2fe; padding: 10px 15px; border-radius: 8px; cursor: pointer; font-weight: bold; font-size: 13px; transition: 0.2s;"><i class='bx bx-time-five'></i> تمديد الوقت</button>
                 <button onclick="deleteCloudExam('${data.id}')" title="مسح الامتحان ونتائجه نهائياً من السحابة" style="background: #fee2e2; color: #ef4444; border: 1px solid #fecaca; padding: 10px 15px; border-radius: 8px; cursor: pointer; font-weight: bold; font-size: 13px; transition: 0.2s;"><i class='bx bx-trash'></i> مسح نهائي</button>
             </div>
@@ -6220,3 +6880,311 @@ function applyAISuggestion(bgUrl, pColor, sColor) {
         showToast('✨ تم تطبيق التصميم الجاهز! اسحب النصوص لتعديلها', 'success');
     }
 }
+
+
+// ===== v16 Admin Center: Users Directory, Extend VIP Days, In-App Broadcast & Email Queue =====
+window._mhAdminUsersCache = [];
+window._mhAdminSelectedIds = new Set();
+
+function _mhEscapeHtml(str) {
+    return String(str || '').replace(/[&<>"']/g, s => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[s]));
+}
+
+function _mhGetJoinMs(d) {
+    if (!d) return 0;
+    if (typeof d.toMillis === 'function') return d.toMillis();
+    if (typeof d.seconds === 'number') return d.seconds * 1000;
+    if (typeof d === 'number') return d;
+    const p = Date.parse(d);
+    return isNaN(p) ? 0 : p;
+}
+
+function _mhFormatVipBadge(u) {
+    if (u.deleted) return '<span class="mh-u-badge mh-u-del">محذوف</span>';
+    if (u.banned) return '<span class="mh-u-badge mh-u-ban">محظور</span>';
+    if (u.vipExpiry === 'lifetime') return '<span class="mh-u-badge mh-u-life">مدى الحياة 👑</span>';
+    if (typeof u.vipExpiry === 'number' && u.vipExpiry > Date.now()) {
+        const daysLeft = Math.max(1, Math.ceil((u.vipExpiry - Date.now()) / (24 * 60 * 60 * 1000)));
+        return `<span class="mh-u-badge mh-u-ok">نشط (${daysLeft} يوم)</span>`;
+    }
+    return '<span class="mh-u-badge mh-u-exp">منتهي / مجاني</span>';
+}
+
+window.loadAdminUsersList = async function () {
+    const box = document.getElementById('adminUsersListBox');
+    const countEl = document.getElementById('adminUsersCount');
+    if (box) box.innerHTML = '<div class="mh-adm-empty">جاري تحميل الحسابات من قاعدة البيانات...</div>';
+
+    try {
+        const user = (typeof firebase !== 'undefined' && firebase.auth) ? firebase.auth().currentUser : null;
+        if (!user || user.email !== 'ayadmsd67@gmail.com') {
+            if (box) box.innerHTML = '<div class="mh-adm-empty">هذه الصلاحية خاصة بحساب الإدارة فقط.</div>';
+            return;
+        }
+        const [usersSnap, studentsSnap] = await Promise.all([
+            db.collection('users').get(),
+            db.collection('students').get().catch(() => ({ forEach: () => {} }))
+        ]);
+        const studentIds = new Set();
+        const studentEmails = new Set();
+        studentsSnap.forEach(sDoc => {
+            studentIds.add(sDoc.id);
+            const se = ((sDoc.data() || {}).email || '').trim().toLowerCase();
+            if (se) studentEmails.add(se);
+        });
+
+        const arr = [];
+        usersSnap.forEach(doc => {
+            const d = doc.data() || {};
+            const email = (d.email || '').trim().toLowerCase();
+            // استبعاد أي حساب طالب نهائياً من قائمة المعلمين
+            if (d.role === 'student' || studentIds.has(doc.id) || (email && studentEmails.has(email))) {
+                return;
+            }
+            arr.push({
+                id: doc.id,
+                name: d.name || 'بدون اسم',
+                email: email,
+                vipExpiry: d.vipExpiry,
+                banned: !!d.banned,
+                deleted: !!d.deleted,
+                joinMs: _mhGetJoinMs(d.joinDate || d.trialStart)
+            });
+        });
+        arr.sort((a, b) => b.joinMs - a.joinMs);
+        window._mhAdminUsersCache = arr;
+        if (countEl) countEl.textContent = arr.length;
+        window.filterAdminUsersList();
+    } catch (err) {
+        console.error(err);
+        if (box) box.innerHTML = '<div class="mh-adm-empty">تعذر قراءة قائمة الحسابات. تأكد من صلاحيات Firestore.</div>';
+        if (typeof showToast === 'function') showToast('تعذر تحميل الحسابات: تأكد من قواعد Firestore', 'error');
+    }
+};
+
+window.filterAdminUsersList = function () {
+    const box = document.getElementById('adminUsersListBox');
+    const q = (document.getElementById('adminUsersSearch')?.value || '').trim().toLowerCase();
+    const selCountEl = document.getElementById('adminSelectedCount');
+    if (!box) return;
+
+    const list = window._mhAdminUsersCache.filter(u => !q || u.name.toLowerCase().includes(q) || u.email.includes(q));
+    if (selCountEl) selCountEl.textContent = window._mhAdminSelectedIds.size;
+
+    if (!list.length) {
+        box.innerHTML = '<div class="mh-adm-empty">لا توجد حسابات مطابقة للبحث.</div>';
+        return;
+    }
+
+    box.innerHTML = list.map(u => {
+        const checked = window._mhAdminSelectedIds.has(u.id) ? 'checked' : '';
+        const safeEmail = _mhEscapeHtml(u.email);
+        const safeName = _mhEscapeHtml(u.name);
+        return `
+            <div class="mh-adm-user-row">
+                <input type="checkbox" ${checked} onchange="window._mhToggleOneAdminUser('${u.id}', this.checked)">
+                <div class="mh-adm-user-info" onclick="const inp=document.getElementById('adminTargetEmail'); if(inp){inp.value='${safeEmail}'; if(typeof showToast==='function') showToast('تم اختيار: ${safeEmail}');}">
+                    <div class="mh-adm-user-name">${safeName}</div>
+                    <div class="mh-adm-user-email">${safeEmail || 'بدون إيميل'}</div>
+                </div>
+                ${_mhFormatVipBadge(u)}
+            </div>
+        `;
+    }).join('');
+};
+
+window._mhToggleOneAdminUser = function (uid, isChecked) {
+    if (isChecked) window._mhAdminSelectedIds.add(uid);
+    else window._mhAdminSelectedIds.delete(uid);
+    const selCountEl = document.getElementById('adminSelectedCount');
+    if (selCountEl) selCountEl.textContent = window._mhAdminSelectedIds.size;
+};
+
+window.toggleAllAdminUsers = function (checkAll) {
+    const q = (document.getElementById('adminUsersSearch')?.value || '').trim().toLowerCase();
+    const visible = window._mhAdminUsersCache.filter(u => !q || u.name.toLowerCase().includes(q) || u.email.includes(q));
+    visible.forEach(u => {
+        if (checkAll && !u.deleted) window._mhAdminSelectedIds.add(u.id);
+        else window._mhAdminSelectedIds.delete(u.id);
+    });
+    window.filterAdminUsersList();
+};
+
+window.copyAllAdminEmails = async function () {
+    if (!window._mhAdminUsersCache.length) await window.loadAdminUsersList();
+    const emails = window._mhAdminUsersCache.filter(u => !u.deleted && u.email).map(u => u.email);
+    if (!emails.length) {
+        if (typeof showToast === 'function') showToast('لا توجد إيميلات للنسخ', 'error');
+        return;
+    }
+    try {
+        await navigator.clipboard.writeText(emails.join(', '));
+        if (typeof showToast === 'function') showToast(`تم نسخ ${emails.length} إيميل بنجاح!`);
+    } catch (e) {
+        prompt('انسخ الإيميلات التالية:', emails.join(', '));
+    }
+};
+
+async function _mhResolveAdminTargets(scope) {
+    if (!window._mhAdminUsersCache.length) await window.loadAdminUsersList();
+    if (scope === 'single') {
+        const targetEmail = (document.getElementById('adminTargetEmail')?.value || '').trim().toLowerCase();
+        if (!targetEmail) {
+            if (typeof showToast === 'function') showToast('اختر أو اكتب الإيميل المستهدف أولاً', 'error');
+            return null;
+        }
+        const matches = window._mhAdminUsersCache.filter(u => u.email === targetEmail);
+        if (!matches.length) {
+            if (typeof showToast === 'function') showToast('الإيميل غير موجود في قاعدة البيانات', 'error');
+            return null;
+        }
+        return matches;
+    }
+    if (scope === 'selected') {
+        const matches = window._mhAdminUsersCache.filter(u => window._mhAdminSelectedIds.has(u.id) && !u.deleted);
+        if (!matches.length) {
+            if (typeof showToast === 'function') showToast('حدّد حساباً واحداً على الأقل من القائمة', 'error');
+            return null;
+        }
+        return matches;
+    }
+    return window._mhAdminUsersCache.filter(u => !u.deleted);
+}
+
+window.extendVipDays = async function (scope) {
+    const days = parseInt(document.getElementById('adminExtendDays')?.value || '0', 10);
+    if (!days || days < 1) {
+        if (typeof showToast === 'function') showToast('أدخل عدد أيام صحيح أكبر من 0', 'error');
+        return;
+    }
+    const targets = await _mhResolveAdminTargets(scope);
+    if (!targets || !targets.length) return;
+
+    const label = scope === 'all' ? `جميع الحسابات النشطة (${targets.length})` : scope === 'selected' ? `الحسابات المحددة (${targets.length})` : targets[0].email;
+    if (!confirm(`هل أنت متأكد من إضافة ${days} يوم VIP إلى ${label}؟\n(سيتم تخطي حسابات مدى الحياة والمحظورين تلقائياً)`)) return;
+
+    const msToAdd = days * 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    let batch = db.batch();
+    let ops = 0;
+    let updated = 0;
+
+    try {
+        for (const u of targets) {
+            if (u.deleted || u.banned || u.vipExpiry === 'lifetime') continue;
+            const cur = typeof u.vipExpiry === 'number' ? u.vipExpiry : 0;
+            const newExpiry = (cur > now ? cur : now) + msToAdd;
+            batch.update(db.collection('users').doc(u.id), { vipExpiry: newExpiry });
+            ops++;
+            updated++;
+            if (ops === 450) {
+                await batch.commit();
+                batch = db.batch();
+                ops = 0;
+            }
+        }
+        if (ops > 0) await batch.commit();
+        if (typeof showToast === 'function') showToast(`✅ تم إضافة ${days} يوم لـ ${updated} حساب بنجاح!`);
+        await window.loadAdminUsersList();
+    } catch (err) {
+        console.error(err);
+        if (typeof showToast === 'function') showToast('حدث خطأ أثناء التمديد — تأكد من صلاحيات Firestore', 'error');
+    }
+};
+
+window.sendAdminInAppMessage = async function () {
+    const scope = document.getElementById('adminMsgScope')?.value || 'all';
+    const title = (document.getElementById('adminMsgSubject')?.value || '').trim();
+    const body = (document.getElementById('adminMsgBody')?.value || '').trim();
+    if (!title || !body) {
+        if (typeof showToast === 'function') showToast('اكتب عنوان الرسالة ونصها أولاً', 'error');
+        return;
+    }
+    const targets = await _mhResolveAdminTargets(scope);
+    if (!targets || !targets.length) return;
+    if (!confirm(`إرسال إشعار فوري داخل المنصة إلى ${targets.length} حساب؟`)) return;
+
+    const payload = { id: 'adm_' + Date.now(), title, body, sentAt: Date.now() };
+    let batch = db.batch();
+    let ops = 0;
+    try {
+        for (const u of targets) {
+            if (u.deleted) continue;
+            batch.update(db.collection('users').doc(u.id), { adminMessage: payload });
+            ops++;
+            if (ops === 450) {
+                await batch.commit();
+                batch = db.batch();
+                ops = 0;
+            }
+        }
+        if (ops > 0) await batch.commit();
+        if (typeof showToast === 'function') showToast(`📢 تم إرسال الإشعار الفوري لـ ${targets.length} حساب!`);
+    } catch (err) {
+        console.error(err);
+        if (typeof showToast === 'function') showToast('تعذر إرسال الإشعار — تأكد من صلاحيات Firestore', 'error');
+    }
+};
+
+
+window.openAdminGmailBcc = async function () {
+    const scope = document.getElementById('adminMsgScope')?.value || 'all';
+    const subject = (document.getElementById('adminMsgSubject')?.value || '').trim();
+    const body = (document.getElementById('adminMsgBody')?.value || '').trim();
+    if (!subject || !body) {
+        if (typeof showToast === 'function') showToast('اكتب عنوان الرسالة ونصها أولاً', 'error');
+        return;
+    }
+    const targets = await _mhResolveAdminTargets(scope);
+    if (!targets || !targets.length) return;
+    const emails = Array.from(new Set(targets.map(u => (u.email || '').trim().toLowerCase()).filter(Boolean)));
+    if (!emails.length) {
+        if (typeof showToast === 'function') showToast('لا توجد إيميلات معلمين صالحة', 'error');
+        return;
+    }
+
+    const adminEmail = 'ayadmsd67@gmail.com';
+    const bccList = emails.join(',');
+    const bodyCrlf = body.replace(/\r?\n/g, '\r\n');
+    const mailtoUrl = `mailto:${encodeURIComponent(adminEmail)}?bcc=${encodeURIComponent(bccList)}&subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(bodyCrlf)}`;
+
+    // Copy backup silently just in case
+    try {
+        navigator.clipboard?.writeText(body).catch(() => {});
+    } catch (_) {}
+
+    // Trigger native mail app (Gmail app on phone / mail app on PC) directly with ZERO web redirect
+    const a = document.createElement('a');
+    a.href = mailtoUrl;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+
+    if (typeof showToast === 'function') {
+        showToast(`تم فتح تطبيق البريد لـ ${emails.length} معلم بالرسالة جاهزة`);
+    }
+};
+
+window.showMhAnnouncement = function (msg) {
+    if (!msg || !msg.id) return;
+    const seenKey = 'mh_seen_adm_msg_' + msg.id;
+    if (localStorage.getItem(seenKey)) return;
+    if (document.getElementById('mhBroadcastPopupOverlay')) return;
+
+    const overlay = document.createElement('div');
+    overlay.id = 'mhBroadcastPopupOverlay';
+    overlay.className = 'mh-bcast-overlay';
+    overlay.innerHTML = `
+        <div class="mh-bcast-card" role="dialog" aria-modal="true">
+            <div class="mh-bcast-head">📢 ${_mhEscapeHtml(msg.title || 'رسالة من إدارة المنصة')}</div>
+            <div class="mh-bcast-body">${_mhEscapeHtml(msg.body || '').replace(/\n/g, '<br>')}</div>
+            <button type="button" class="mh-bcast-btn" id="mhBroadcastAckBtn">تمام، فهمت ✓</button>
+        </div>
+    `;
+    document.body.appendChild(overlay);
+    document.getElementById('mhBroadcastAckBtn').onclick = () => {
+        localStorage.setItem(seenKey, '1');
+        overlay.remove();
+    };
+};
