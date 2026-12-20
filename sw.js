@@ -1,8 +1,9 @@
-const CACHE_NAME = 'mh-editor-pro-v3'; // تغيير الاسم لإجبار المتصفح على تحديث الكاش
+const CACHE_NAME = 'mh-editor-pro-v25'; // تغيير الاسم لإجبار المتصفح على مسح الكاش القديم وتحديثه
 const ASSETS = [
     './',
     './index.html',
     './student.html',
+    './exam.html',
     './style.css',
     './script.js',
     './main.js',
@@ -12,7 +13,6 @@ const ASSETS = [
 self.addEventListener('install', event => {
     event.waitUntil(
         caches.open(CACHE_NAME).then(cache => {
-            // نستخدم catch لتجاهل أي ملف غير موجود بدلاً من تعطيل الكاش بالكامل
             return Promise.allSettled(
                 ASSETS.map(url => cache.add(url).catch(err => console.warn(`فشل كاش الملف: ${url}`, err)))
             );
@@ -33,18 +33,45 @@ self.addEventListener('activate', event => {
 });
 
 self.addEventListener('fetch', event => {
-    // 🛑 الدرع الواقي لفايربيز: منع كاش روابط قاعدة البيانات والمصادقة
-    if (event.request.url.includes('firestore.googleapis.com') || 
-        event.request.url.includes('firebaseio.com') || 
-        event.request.url.includes('identitytoolkit') ||
-        event.request.method !== 'GET') {
+    const req = event.request;
+    // الدرع الواقي لفايربيز: منع كاش روابط قاعدة البيانات والمصادقة وتجديد التوكن
+    if (req.url.includes('firestore.googleapis.com') ||
+        req.url.includes('firebaseio.com') ||
+        req.url.includes('identitytoolkit') ||
+        req.url.includes('securetoken.googleapis.com') ||
+        req.url.includes('?bypass=') ||
+        req.method !== 'GET') {
         return; // اترك الطلب يمر للإنترنت والسيرفر مباشرة
     }
 
-    // للملفات العادية (HTML, CSS, JS): حاول جلبها من الكاش، وإلا جلبها من الإنترنت
+    const url = new URL(req.url);
+    const isSameOrigin = url.origin === self.location.origin;
+    const isCodeOrPage = req.mode === 'navigate' ||
+        url.pathname.endsWith('.html') ||
+        url.pathname.endsWith('.js') ||
+        url.pathname.endsWith('.css') ||
+        url.pathname === '/';
+
+    // للملفات البرمجية والصفحات: Network-First علشان التحديثات توصل فوراً (مع Fallback للكاش لو النت فاصل)
+    if (isSameOrigin && isCodeOrPage) {
+        event.respondWith(
+            fetch(req)
+                .then(networkRes => {
+                    if (networkRes && networkRes.status === 200) {
+                        const resClone = networkRes.clone();
+                        caches.open(CACHE_NAME).then(cache => cache.put(req, resClone));
+                    }
+                    return networkRes;
+                })
+                .catch(() => caches.match(req))
+        );
+        return;
+    }
+
+    // للأصول الثابتة (الصور والأيقونات): Cache-First لتسريع الفتح
     event.respondWith(
-        caches.match(event.request).then(cachedResponse => {
-            return cachedResponse || fetch(event.request);
+        caches.match(req).then(cachedResponse => {
+            return cachedResponse || fetch(req);
         })
     );
 });
