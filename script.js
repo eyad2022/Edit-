@@ -338,7 +338,13 @@ auth.onAuthStateChanged(async (user) => {
         sessionListener = docRef.onSnapshot((snap) => {
             if (snap.exists) {
                 let liveData = snap.data();
-                let devices = liveData.devices || [];
+                let rawDevices = Array.isArray(liveData.devices) ? liveData.devices : [];
+                let devices = [...new Set(rawDevices.filter(d => typeof d === 'string' && d.trim() !== ''))];
+
+                // تنظيف أي قيم مكررة أو فارغة في قاعدة البيانات تلقائياً
+                if (devices.length !== rawDevices.length) {
+                    docRef.update({ devices: devices }).catch(() => {});
+                }
 
                 // === التحقق من عدد الأجهزة (3 أجهزة كحد أقصى) ===
                 if (!devices.includes(localDeviceId)) {
@@ -353,7 +359,7 @@ auth.onAuthStateChanged(async (user) => {
                         }
                     } else {
                         devices.push(localDeviceId);
-                        docRef.update({ devices: devices });
+                        docRef.update({ devices: firebase.firestore.FieldValue.arrayUnion(localDeviceId) });
                     }
                 }
 
@@ -771,11 +777,15 @@ async function handleLogoutCloud() {
 
         const user = auth.currentUser;
         if (user) {
-            // إزالة بصمة الجهاز من السحابة بهدوء
-            const docRef = db.collection('users').doc(user.uid);
-            await docRef.update({
-                devices: firebase.firestore.FieldValue.arrayRemove(localDeviceId)
-            });
+            // إزالة بصمة الجهاز من السحابة بشكل آمن قبل تسجيل الخروج
+            try {
+                const docRef = db.collection('users').doc(user.uid);
+                await docRef.update({
+                    devices: firebase.firestore.FieldValue.arrayRemove(localDeviceId)
+                });
+            } catch (removeErr) {
+                console.warn("Device remove warning:", removeErr);
+            }
         }
 
         // 2. مسح جميع الصلاحيات من المتصفح
@@ -1141,20 +1151,20 @@ window.addEventListener('DOMContentLoaded', async () => {
     if (adminToolsContainer) {
         adminToolsContainer.innerHTML = `
             <div class="admin-section highlight-section">
-                <h4 class="section-title"><i data-lucide="users"></i> إدارة المستخدمين وصلاحياتهم</h4>
+                <h4 class="section-title"><i class="bx bx-group"></i> إدارة المستخدمين وصلاحياتهم</h4>
                 <div class="form-group" style="margin-bottom: 14px;">
                     <label style="font-size: 13px; font-weight: bold; color: #64748b; margin-bottom: 6px; display: block;">البريد الإلكتروني للمستخدم المستهدف</label>
                     <input type="email" id="adminTargetEmail" class="premium-input" placeholder="اضغط على أي حساب من القائمة تحت أو اكتب الإيميل هنا...">
                 </div>
                 <div class="admin-actions-grid">
                     <button onclick="executeAdminAction('cancel_vip')" class="btn-admin-action btn-warning">
-                        <i data-lucide="user-minus"></i> <span>إلغاء الـ VIP</span>
+                        <i class="bx bx-user-minus"></i> <span>إلغاء الـ VIP</span>
                     </button>
                     <button onclick="executeAdminAction('ban_user')" class="btn-admin-action btn-dark">
-                        <i data-lucide="ban"></i> <span>حظر الحساب</span>
+                        <i class="bx bx-block"></i> <span>حظر الحساب</span>
                     </button>
                     <button onclick="executeAdminAction('delete_user')" class="btn-admin-action btn-danger">
-                        <i data-lucide="trash-2"></i> <span>تفريغ وحذف</span>
+                        <i class="bx bx-trash"></i> <span>تفريغ وحذف</span>
                     </button>
                 </div>
             </div>
@@ -1508,15 +1518,18 @@ function syncTextToDatabase() {
 
         aLines.forEach(line => {
             let cleanLine = line.replace(/<[^>]+>/g, '').trim();
-            if (cleanLine.includes('الاختيار من متعدد')) currentAnsSection = 'mcq';
-            else if (cleanLine.includes('الصواب والخطأ')) currentAnsSection = 'tf_inline';
-            else if (cleanLine.includes('المقالي')) currentAnsSection = 'essay';
+            if (cleanLine.includes('الاختيار من متعدد')) { currentAnsSection = 'mcq'; currentAnsNum = null; }
+            else if (cleanLine.includes('الصواب والخطأ')) { currentAnsSection = 'tf_inline'; currentAnsNum = null; }
+            else if (cleanLine.includes('المقالي')) { currentAnsSection = 'essay'; currentAnsNum = null; }
 
             let m = cleanLine.match(/^(\d+)\s*[\.\-\)]\s*(.+)/);
             if (m) {
-                currentAnsNum = m[1];
-                ansMap[currentAnsSection][currentAnsNum] = m[2].trim();
-            } else if (currentAnsNum && cleanLine && !cleanLine.match(/^--/) && !cleanLine.match(/^مفتاح/)) {
+                let val = (m[2] || '').trim();
+                if (val && val !== 'undefined') {
+                    currentAnsNum = m[1];
+                    ansMap[currentAnsSection][currentAnsNum] = val;
+                }
+            } else if (currentAnsNum && cleanLine && cleanLine !== 'undefined' && !cleanLine.match(/^--/) && !cleanLine.match(/^مفتاح/) && ansMap[currentAnsSection][currentAnsNum] !== undefined) {
                 ansMap[currentAnsSection][currentAnsNum] += '\n' + cleanLine;
             }
         });
@@ -1714,7 +1727,7 @@ function smartFormatAndClean(skipSync = false) {
             aT += `<div class='ans-key-heading'><br><strong style="color:var(--primary-color);">-- ${typeName} --</strong><br></div>`;
         }
 
-        if (q.ans) {
+        if (q.ans && String(q.ans).trim() !== 'undefined') {
             if (q.type === 'essay') {
                 aT += `<strong>${n}-</strong> ${q.ans.replace(/\n/g, '<br>')}<br>`;
             } else {
@@ -3991,10 +4004,21 @@ firebase.auth().onAuthStateChanged((user) => {
 });
 // --- دوال التحكم في حساب المستخدم للواجهة الجديدة ---
 
-function logoutUser() {
-    firebase.auth().signOut().then(() => {
-        window.location.reload();
-    });
+async function logoutUser() {
+    if (typeof handleLogoutCloud === 'function') {
+        await handleLogoutCloud();
+        return;
+    }
+    try {
+        const user = firebase.auth().currentUser;
+        if (user && typeof db !== 'undefined' && typeof localDeviceId !== 'undefined') {
+            await db.collection('users').doc(user.uid).update({
+                devices: firebase.firestore.FieldValue.arrayRemove(localDeviceId)
+            }).catch(() => {});
+        }
+    } catch (e) {}
+    await firebase.auth().signOut();
+    window.location.reload();
 }
 
 function changePassword() {
@@ -4859,7 +4883,7 @@ function uploadMaterialToClass(type) {
     ` : '';
 
     const modalHtml = `
-    <div id="modernUploadModal" class="custom-modal" style="display:flex; z-index: 9999999; position: fixed; inset: 0; background: rgba(15, 23, 42, 0.8); justify-content: center; align-items: center; backdrop-filter: blur(5px);">
+    <div id="modernUploadModal" class="custom-modal" style="display:flex; z-index: 9999999; position: fixed; inset: 0; background: rgba(15, 23, 42, 0.8); justify-content: center; align-items: center;">
         <div class="modal-content" style="width: 90%; max-width: 450px; background: #fff; padding: 25px; border-radius: 16px; text-align: right; box-shadow: 0 20px 50px rgba(0,0,0,0.3); border-top: 5px solid #3b82f6;">
             <h3 style="margin-top: 0; color: #1e293b; display: flex; align-items: center; gap: 8px;"><i class='bx ${icon}' style="font-size: 24px; color: #3b82f6;"></i> إضافة ${typeName}</h3>
             
@@ -4958,9 +4982,11 @@ function renderStudentsTable(students, classId, unlinkedResults = []) {
 
             // رص الامتحانات المتعددة للطالب
             if (std.examRecords && Object.keys(std.examRecords).length > 0) {
-                Object.values(std.examRecords).forEach(record => {
+                Object.entries(std.examRecords).forEach(([examIdKey, record]) => {
                     let parts = record.split('|');
-                    scoresHtml += `<div style="background: #f8fafc; border: 1px solid #e2e8f0; padding: 6px 10px; border-radius: 8px; margin-bottom: 6px; font-size: 12px; text-align: right; display: flex; justify-content: space-between; align-items: center;"><span style="color: var(--primary-color); font-weight: bold; max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${parts[0]}</span> <span style="color: #10b981; font-weight: 900; direction: ltr; background: #d1fae5; padding: 2px 8px; border-radius: 6px;">${parts[1]}</span></div>`;
+                    let resDocKey = (window._classResultDocMap && window._classResultDocMap[examIdKey + '__' + std.id]) ? window._classResultDocMap[examIdKey + '__' + std.id] : std.id;
+                    let safeName = String(std.name || 'طالب').replace(/'/g, "\\'");
+                    scoresHtml += `<div style="background: #f8fafc; border: 1px solid #e2e8f0; padding: 6px 8px; border-radius: 8px; margin-bottom: 6px; font-size: 12px; text-align: right; display: flex; justify-content: space-between; align-items: center; gap: 6px;"><span style="color: var(--primary-color); font-weight: bold; max-width: 115px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${parts[0]}</span> <span style="display:flex; align-items:center; gap:5px;"><span style="color: #10b981; font-weight: 900; direction: ltr; background: #d1fae5; padding: 2px 7px; border-radius: 6px;">${parts[1]}</span><button type="button" onclick="openStudentAnswersModal('${examIdKey}', '${resDocKey}', '${safeName}', 'code', '${classId}')" title="عرض الإجابات وتعديل الدرجة" style="background:#ede9fe; color:#6d28d9; border:1px solid #ddd6fe; border-radius:6px; padding:2px 6px; font-size:11px; font-weight:900; cursor:pointer;">👁️ حل</button></span></div>`;
                 });
             } else if (std.lastScore) {
                 scoresHtml = `<div style="color: #10b981; font-weight: 900; direction: ltr; display: inline-block; background: #d1fae5; padding: 4px 10px; border-radius: 6px;">${std.lastScore}</div>`;
@@ -4992,9 +5018,12 @@ function renderStudentsTable(students, classId, unlinkedResults = []) {
                 <td style="padding: 15px; font-weight: bold; color: #b45309;">طالب مجهول</td>
                 <td style="padding: 15px; font-family: monospace; color: #ef4444; font-size: 13px; font-weight: bold;">${res.code}</td>
                 <td style="padding: 15px; min-width: 200px; vertical-align: top;">
-                    <div style="background: white; border: 1px solid #fcd34d; padding: 6px 10px; border-radius: 8px; font-size: 12px; display: flex; justify-content: space-between; align-items: center;">
+                    <div style="background: white; border: 1px solid #fcd34d; padding: 6px 8px; border-radius: 8px; font-size: 12px; display: flex; justify-content: space-between; align-items: center; gap: 6px;">
                         <span style="color: #d97706; font-weight: bold;">${parts[0]}</span> 
-                        <span style="color: #10b981; font-weight: 900; direction: ltr; background: #d1fae5; padding: 2px 8px; border-radius: 6px;">${parts[1]}</span>
+                        <span style="display:flex; align-items:center; gap:5px;">
+                            <span style="color: #10b981; font-weight: 900; direction: ltr; background: #d1fae5; padding: 2px 7px; border-radius: 6px;">${parts[1]}</span>
+                            ${res.examId && res.resDocId ? `<button type="button" onclick="openStudentAnswersModal('${res.examId}', '${res.resDocId}', '${String(res.code || 'طالب').replace(/'/g, "\\'")}', 'code', '${classId}')" title="عرض الإجابات وتعديل الدرجة" style="background:#ede9fe; color:#6d28d9; border:1px solid #ddd6fe; border-radius:6px; padding:2px 6px; font-size:11px; font-weight:900; cursor:pointer;">👁️ حل</button>` : ''}
+                        </span>
                     </div>
                 </td>
                 <td style="padding: 15px;"></td>
@@ -5035,6 +5064,7 @@ async function syncOnlineScores(classId, classrooms, targetClass) {
         let targetIndex = classrooms.findIndex(c => c.id === classId);
         let currentStudents = classrooms[targetIndex].students || [];
         let unlinkedResults = [];
+        window._classResultDocMap = window._classResultDocMap || {};
 
         const fetchPromises = examsSnap.docs.map(async (examDoc) => {
             let examData = examDoc.data();
@@ -5070,6 +5100,7 @@ async function syncOnlineScores(classId, classrooms, targetClass) {
 
                 if (studentIndex > -1) {
                     let student = currentStudents[studentIndex];
+                    window._classResultDocMap[examDoc.id + '__' + student.id] = resDoc.id;
 
                     let submittedTime = 0;
                     if (resData.submittedAt) {
@@ -5090,7 +5121,7 @@ async function syncOnlineScores(classId, classrooms, targetClass) {
                     }
                 } else if (examData.classId === classId) {
                     // لا نعرض "طالب مجهول" إلا لو كان الامتحان خاصاً بهذا الفصل نفسه
-                    unlinkedResults.push({ code: rawIdentifier, record: newRecord });
+                    unlinkedResults.push({ code: rawIdentifier, record: newRecord, examId: examDoc.id, resDocId: resDoc.id });
                 }
             });
         });
@@ -5679,7 +5710,7 @@ function openExamQRPopup(examCode, examTitle) {
 
     const directUrl = buildDirectExamUrl(examCode);
     const popupHtml = `
-    <div id="quickQrPopup" class="custom-modal" style="display:flex; z-index: 10000000; position: fixed; inset: 0; background: rgba(15,23,42,0.85); justify-content: center; align-items: center; backdrop-filter: blur(6px);">
+    <div id="quickQrPopup" class="custom-modal" style="display:flex; z-index: 10000000; position: fixed; inset: 0; background: rgba(15,23,42,0.85); justify-content: center; align-items: center;">
         <div class="modal-content" style="max-width: 420px; width: 92%; text-align: center; background: #fff; padding: 28px; border-radius: 20px; border-top: 6px solid #8b5cf6;">
             <h3 style="margin: 0 0 6px 0; color: #1e293b;">${examTitle}</h3>
             <p style="margin: 0 0 18px 0; color: #64748b; font-size: 13px;">كود الامتحان: <strong style="color:#8b5cf6; font-family:monospace;">${examCode}</strong></p>
@@ -5794,7 +5825,7 @@ async function openExamStudentCodesPopup(examCode, examTitle) {
 
     const safeTitle = String(examTitle || examCode).replace(/"/g, '&quot;');
     const popupHtml = `
-    <div id="studentCodesPopup" class="custom-modal" style="display:flex; z-index: 10000001; position: fixed; inset: 0; background: rgba(15,23,42,0.85); justify-content: center; align-items: center; backdrop-filter: blur(6px); padding: 14px;">
+    <div id="studentCodesPopup" class="custom-modal" style="display:flex; z-index: 10000001; position: fixed; inset: 0; background: rgba(15,23,42,0.85); justify-content: center; align-items: center; padding: 14px;">
         <div class="modal-content" style="max-width: 720px; width: 100%; max-height: 90vh; overflow-y: auto; text-align: right; background: #fff; padding: 24px; border-radius: 20px; border-top: 6px solid #7c3aed;">
             <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; margin-bottom:14px;">
                 <div>
@@ -5959,7 +5990,7 @@ async function openExamResultsPopup(examCode, examTitle) {
 
     const safeTitle = String(examTitle || examCode).replace(/"/g, '&quot;');
     const popupHtml = `
-    <div id="qrResultsPopup" class="custom-modal" style="display:flex; z-index: 10000002; position: fixed; inset: 0; background: rgba(15,23,42,0.85); justify-content: center; align-items: center; backdrop-filter: blur(6px); padding: 14px;">
+    <div id="qrResultsPopup" class="custom-modal" style="display:flex; z-index: 10000002; position: fixed; inset: 0; background: rgba(15,23,42,0.85); justify-content: center; align-items: center; padding: 14px;">
         <div class="modal-content" style="max-width: 780px; width: 100%; max-height: 90vh; overflow-y: auto; text-align: right; background: #fff; padding: 24px; border-radius: 20px; border-top: 6px solid #10b981;">
             <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; margin-bottom:14px;">
                 <div>
@@ -6045,6 +6076,7 @@ async function openExamResultsPopup(examCode, examTitle) {
                     <th style="padding:10px; text-align:center; color:#334155;">الدرجة</th>
                     <th style="padding:10px; text-align:center; color:#334155;">النسبة</th>
                     <th style="padding:10px; text-align:center; color:#334155;">وقت التسليم</th>
+                    <th style="padding:10px; text-align:center; color:#334155;">الإجابات</th>
                 </tr>
             </thead>
             <tbody>
@@ -6059,6 +6091,9 @@ async function openExamResultsPopup(examCode, examTitle) {
                         </td>
                         <td style="padding:9px 10px; text-align:center; font-size:11.5px; color:#64748b;">
                             ${r.timeMs ? new Date(r.timeMs).toLocaleString('ar-EG', { dateStyle: 'short', timeStyle: 'short' }) : '—'}
+                        </td>
+                        <td style="padding:9px 10px; text-align:center;">
+                            <button type="button" onclick="openStudentAnswersModal('${examCode}', '${r.id}', '${String(r.name || 'طالب').replace(/'/g, "\\'")}', 'qr', null)" style="background:#ede9fe; color:#6d28d9; border:1px solid #ddd6fe; border-radius:8px; padding:5px 9px; font-size:11.5px; font-weight:900; cursor:pointer; white-space:nowrap;">👁️ عرض / تصحيح</button>
                         </td>
                     </tr>`).join('')}
             </tbody>
@@ -6105,7 +6140,7 @@ window.teacherExamsCache = null;
 // 2. بناء النافذة المنبثقة آلياً عند تحميل الصفحة
 window.addEventListener('DOMContentLoaded', () => {
     const modalHtml = `
-    <div id="manageExamsModal" class="custom-modal" style="display:none; z-index: 999999; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(15, 23, 42, 0.8); justify-content: center; align-items: center; backdrop-filter: blur(5px);">
+    <div id="manageExamsModal" class="custom-modal" style="display:none; z-index: 999999; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(15, 23, 42, 0.8); justify-content: center; align-items: center;">
         <div class="modal-content" style="max-width: 850px; width: 95%; max-height: 90vh; text-align: right; background: var(--ui-container); border: 1px solid var(--ui-border); padding: 25px; border-radius: 16px; box-shadow: 0 20px 50px rgba(0,0,0,0.3); display: flex; flex-direction: column;">
             <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #3b82f6; padding-bottom: 15px; margin-bottom: 20px; flex-shrink: 0;">
                 <h2 style="margin: 0; color: #3b82f6; display: flex; align-items: center; gap: 8px;"><i class='bx bx-server'></i> إدارة الامتحانات المنشورة</h2>
@@ -7188,3 +7223,181 @@ window.showMhAnnouncement = function (msg) {
         overlay.remove();
     };
 };
+// إظهار/إخفاء كلمة المرور داخل نافذة تغيير الباسورد
+function togglePasswordVisibility(inputId, btn) {
+    const input = document.getElementById(inputId);
+    if (!input) return;
+    const isPassword = input.type === 'password';
+    input.type = isPassword ? 'text' : 'password';
+    if (btn) btn.textContent = isPassword ? '🙈' : '👁️';
+}
+
+
+// =====================================================================
+// 👁️ عارض إجابات الطالب وتعديل الدرجة / تصحيح المقالي (لكل الفصول والـ QR)
+// =====================================================================
+function _escapeHtmlSafe(str) {
+    return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+}
+
+function _isExamAnsMatch(q, userAns) {
+    if (!userAns || userAns === 'بدون إجابة') return false;
+    const u = String(userAns).trim();
+    const correct = String(q.ans || '').trim();
+    if (!correct) return false;
+    if (u === correct || u.toLowerCase() === correct.toLowerCase()) return true;
+    const opts = Array.isArray(q.options) ? q.options : [];
+    const matchedOpt = opts.find(o => String(o.t || '').trim() === u || String(o.l || '').trim() === u);
+    if (matchedOpt) {
+        if (String(matchedOpt.l || '').trim() === correct || String(matchedOpt.t || '').trim() === correct) return true;
+    }
+    if (q.type === 'tf_inline') {
+        const trueSet = ['صح', 'صواب', 'true', '✓', '✔', 't'];
+        const falseSet = ['خطأ', 'غلط', 'false', 'x', '✗', '✘', 'f'];
+        const uLow = u.toLowerCase(), cLow = correct.toLowerCase();
+        if (trueSet.includes(uLow) && trueSet.includes(cLow)) return true;
+        if (falseSet.includes(uLow) && falseSet.includes(cLow)) return true;
+    }
+    return false;
+}
+
+async function openStudentAnswersModal(examCode, resultDocId, studentName, mode = 'code', classId = null) {
+    const old = document.getElementById('studentAnswersPopup');
+    if (old) old.remove();
+
+    const loadingHtml = `<div id="studentAnswersPopup" class="custom-modal" style="display:flex; z-index:10000005; position:fixed; inset:0; background:rgba(15,23,42,0.85); justify-content:center; align-items:center; padding:16px; direction:rtl;">
+        <div style="background:#fff; width:100%; max-width:760px; max-height:90vh; border-radius:18px; overflow:hidden; display:flex; flex-direction:column; box-shadow:0 20px 50px rgba(0,0,0,0.35);">
+            <div style="padding:14px 18px; background:linear-gradient(135deg,#4f46e5,#7c3aed); color:#fff; display:flex; justify-content:space-between; align-items:center;">
+                <div>
+                    <div style="font-weight:900; font-size:15px;">👁️ إجابات الطالب: ${_escapeHtmlSafe(studentName)}</div>
+                    <div style="font-size:11.5px; opacity:0.9;">كود الامتحان: ${_escapeHtmlSafe(examCode)}</div>
+                </div>
+                <button type="button" onclick="document.getElementById('studentAnswersPopup').remove()" style="background:rgba(255,255,255,0.2); color:#fff; border:none; width:34px; height:34px; border-radius:10px; font-size:18px; font-weight:900; cursor:pointer;">✕</button>
+            </div>
+            <div id="studentAnswersBody" style="padding:22px; overflow-y:auto; text-align:center; color:#64748b; font-weight:bold;">
+                <i class="bx bx-loader-alt bx-spin" style="font-size:28px; color:#6d28d9;"></i><br>جاري تحميل ورقة إجابة الطالب...
+            </div>
+        </div>
+    </div>`;
+    document.body.insertAdjacentHTML('beforeend', loadingHtml);
+
+    const body = document.getElementById('studentAnswersBody');
+    try {
+        const examRef = db.collection('online_exams').doc(examCode);
+        const [examSnap, resSnap] = await Promise.all([
+            examRef.get(),
+            examRef.collection('results').doc(resultDocId).get()
+        ]);
+
+        if (!resSnap.exists) {
+            body.innerHTML = `<div style="padding:24px; color:#ef4444;">⚠️ لم يتم العثور على سجل إجابات لهذا الطالب (ربما تم حذفه أو لم يسلّم).</div>`;
+            return;
+        }
+
+        const examData = examSnap.exists ? (examSnap.data() || {}) : {};
+        const resData = resSnap.data() || {};
+        const allQ = Array.isArray(examData.questions) ? examData.questions : [];
+        const realQuestions = allQ.filter(q => q && q.type !== 'heading');
+        const ansObj = resData.answers || {};
+        const curScore = Number(resData.score ?? 0);
+        const curTotal = Number(resData.total ?? 0);
+
+        let cardsHtml = '';
+        if (realQuestions.length === 0) {
+            cardsHtml = `<div style="padding:16px; background:#f8fafc; border-radius:10px; color:#64748b;">لا توجد أسئلة محفوظة لعرضها، لكن يمكنك تعديل الدرجة من الأعلى.</div>`;
+        } else {
+            cardsHtml = realQuestions.map((q, idx) => {
+                const uAns = (ansObj[`q_${idx}`] !== undefined && String(ansObj[`q_${idx}`]).trim() !== '')
+                    ? String(ansObj[`q_${idx}`]).trim()
+                    : 'بدون إجابة';
+                const isEssay = q.type === 'essay';
+                const isCorrect = !isEssay && _isExamAnsMatch(q, uAns);
+                const borderCol = isEssay ? '#3b82f6' : (isCorrect ? '#10b981' : '#ef4444');
+                const bgCol = isEssay ? '#eff6ff' : (isCorrect ? '#ecfdf5' : '#fef2f2');
+                const badgeTxt = isEssay ? '📝 مقالي (تصحيح يدوي)' : (isCorrect ? '✅ إجابة صحيحة' : '❌ إجابة خاطئة');
+                const typeLabel = isEssay ? 'مقالي' : (q.type === 'tf_inline' ? 'صح / خطأ' : 'اختيار من متعدد');
+                const modelAns = (q.ans && String(q.ans).trim() !== 'undefined') ? String(q.ans).trim() : '';
+
+                return `<div style="text-align:right; border:1px solid ${borderCol}; border-right:5px solid ${borderCol}; background:${bgCol}; border-radius:12px; padding:12px 14px; margin-bottom:10px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
+                        <span style="font-weight:900; color:#1e293b; font-size:13px;">س${idx + 1} (${typeLabel})</span>
+                        <span style="font-size:11.5px; font-weight:900; color:${borderCol};">${badgeTxt}</span>
+                    </div>
+                    <div style="color:#0f172a; font-size:13.5px; font-weight:700; margin-bottom:8px; line-height:1.6;">${_escapeHtmlSafe(q.text || '')}</div>
+                    <div style="background:#fff; border:1px solid #cbd5e1; border-radius:8px; padding:8px 10px; font-size:13px; color:#1e293b; white-space:pre-wrap; margin-bottom:${modelAns ? '6px' : '0'};"><strong style="color:#475569;">إجابة الطالب:</strong> ${_escapeHtmlSafe(uAns)}</div>
+                    ${modelAns ? `<div style="font-size:12.5px; color:#047857; font-weight:700;"><strong>الإجابة النموذجية:</strong> ${_escapeHtmlSafe(modelAns)}</div>` : ''}
+                </div>`;
+            }).join('');
+        }
+
+        const safeNameAttr = String(studentName || 'طالب').replace(/'/g, "\\'");
+        const safeClassArg = classId ? `'${classId}'` : 'null';
+
+        body.style.textAlign = 'right';
+        body.style.padding = '16px 18px';
+        body.innerHTML = `
+            <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:12px; padding:12px 14px; margin-bottom:14px; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                    <label style="font-weight:900; font-size:13px; color:#1e293b;">تعديل الدرجة:</label>
+                    <input id="editResScoreInput" type="number" step="0.5" min="0" value="${curScore}" style="width:72px; padding:6px 8px; border:1.5px solid #cbd5e1; border-radius:8px; font-weight:900; text-align:center; direction:ltr;">
+                    <span style="font-weight:900; color:#64748b;">/</span>
+                    <input id="editResTotalInput" type="number" step="0.5" min="1" value="${curTotal}" style="width:72px; padding:6px 8px; border:1.5px solid #cbd5e1; border-radius:8px; font-weight:900; text-align:center; direction:ltr;">
+                </div>
+                <button id="btnSaveEditedScore" type="button" onclick="saveEditedStudentScore('${examCode}', '${resultDocId}', '${safeNameAttr}', '${mode}', ${safeClassArg})" style="background:#10b981; color:#fff; border:none; border-radius:9px; padding:8px 14px; font-weight:900; font-size:12.5px; cursor:pointer;">💾 حفظ الدرجة الجديدة</button>
+            </div>
+            <div>${cardsHtml}</div>
+        `;
+    } catch (e) {
+        body.innerHTML = `<div style="padding:20px; color:#ef4444;">حدث خطأ أثناء جلب الإجابات: ${_escapeHtmlSafe(e.message)}</div>`;
+    }
+}
+
+async function saveEditedStudentScore(examCode, resultDocId, studentName, mode = 'code', classId = null) {
+    const scoreInput = document.getElementById('editResScoreInput');
+    const totalInput = document.getElementById('editResTotalInput');
+    const btn = document.getElementById('btnSaveEditedScore');
+    if (!scoreInput || !totalInput) return;
+
+    const newScore = Number(scoreInput.value);
+    const newTotal = Number(totalInput.value);
+    if (isNaN(newScore) || isNaN(newTotal) || newScore < 0 || newTotal <= 0) {
+        return showToast('يرجى إدخال درجة صحيحة أكبر من أو تساوي 0', 'error');
+    }
+
+    if (btn) { btn.disabled = true; btn.innerText = 'جاري الحفظ...'; }
+    try {
+        const examRef = db.collection('online_exams').doc(examCode);
+        await examRef.collection('results').doc(resultDocId).update({
+            score: newScore,
+            total: newTotal,
+            manuallyGraded: true,
+            gradedAt: firebase.firestore.FieldValue.serverTimestamp()
+        });
+
+        if (mode === 'qr') {
+            await examRef.collection('qr_codes').doc(resultDocId).update({
+                score: newScore,
+                total: newTotal
+            }).catch(() => {});
+            if (typeof openQRResultsPopup === 'function' && document.getElementById('qrResultsPopup')) {
+                const titleEl = document.querySelector('#qrResultsPopup div[style*="font-size:15px"]');
+                openQRResultsPopup(examCode, titleEl ? titleEl.innerText.replace('نتائج امتحان:', '').trim() : examCode);
+            }
+        } else if (classId && typeof syncOnlineScores === 'function' && Array.isArray(window.tempClassroomsData)) {
+            const targetClass = window.tempClassroomsData.find(c => c.id === classId);
+            if (targetClass) {
+                await syncOnlineScores(classId, window.tempClassroomsData, targetClass);
+            }
+        }
+
+        showToast(`✅ تم تحديث درجة ${studentName} إلى ${newScore} / ${newTotal}`, 'success');
+        if (btn) { btn.disabled = false; btn.innerText = '✅ تم الحفظ'; }
+    } catch (e) {
+        if (btn) { btn.disabled = false; btn.innerText = '💾 حفظ الدرجة الجديدة'; }
+        showToast('حدث خطأ أثناء حفظ الدرجة: ' + e.message, 'error');
+    }
+}
