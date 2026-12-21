@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mh-editor-pro-v26'; // تغيير الاسم لإجبار المتصفح على مسح الكاش القديم وتحديثه
+const CACHE_NAME = 'mh-editor-pro-v30'; // تغيير الاسم لإجبار المتصفح على مسح الكاش القديم وتحديثه
 const ASSETS = [
     './',
     './index.html',

@@ -5990,7 +5990,7 @@ async function openExamResultsPopup(examCode, examTitle) {
 
     const safeTitle = String(examTitle || examCode).replace(/"/g, '&quot;');
     const popupHtml = `
-    <div id="qrResultsPopup" class="custom-modal" style="display:flex; z-index: 10000002; position: fixed; inset: 0; background: rgba(15,23,42,0.85); justify-content: center; align-items: center; padding: 14px;">
+    <div id="qrResultsPopup" data-exam-title="${safeTitle}" class="custom-modal" style="display:flex; z-index: 10000002; position: fixed; inset: 0; background: rgba(15,23,42,0.85); justify-content: center; align-items: center; padding: 14px;">
         <div class="modal-content" style="max-width: 780px; width: 100%; max-height: 90vh; overflow-y: auto; text-align: right; background: #fff; padding: 24px; border-radius: 20px; border-top: 6px solid #10b981;">
             <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px; margin-bottom:14px;">
                 <div>
@@ -7383,9 +7383,9 @@ async function saveEditedStudentScore(examCode, resultDocId, studentName, mode =
                 score: newScore,
                 total: newTotal
             }).catch(() => {});
-            if (typeof openQRResultsPopup === 'function' && document.getElementById('qrResultsPopup')) {
-                const titleEl = document.querySelector('#qrResultsPopup div[style*="font-size:15px"]');
-                openQRResultsPopup(examCode, titleEl ? titleEl.innerText.replace('نتائج امتحان:', '').trim() : examCode);
+            const qrPopupEl = document.getElementById('qrResultsPopup');
+            if (typeof openExamResultsPopup === 'function' && qrPopupEl) {
+                openExamResultsPopup(examCode, qrPopupEl.getAttribute('data-exam-title') || examCode);
             }
         } else if (classId && typeof syncOnlineScores === 'function' && Array.isArray(window.tempClassroomsData)) {
             const targetClass = window.tempClassroomsData.find(c => c.id === classId);

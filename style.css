@@ -1916,7 +1916,8 @@ body.dark-mode .f-history-item.active {
     .options-list.layout-grid .option-item {
         width: 100% !important;
         margin: 0 !important;
-        font-size: 12pt !important;
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
         border: none !important;
         background: transparent !important;
         padding: 4px 6px !important;
@@ -1933,7 +1934,8 @@ body.dark-mode .f-history-item.active {
     .options-list.layout-col .option-item {
         width: 100% !important;
         margin: 0 !important;
-        font-size: 12pt !important;
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
         border: none !important;
         background: transparent !important;
         padding: 4px 6px !important;
